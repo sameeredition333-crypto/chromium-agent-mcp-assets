@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.1.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.1.3.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -43,6 +43,7 @@ async function loadCore() {
     src = src.replace("catch{await new Promise(T=>setTimeout(T,2e3));continue}","catch(e){await new Promise(T=>setTimeout(T,2e3));globalThis.__brainErr=String(e&&e.message||e).slice(0,300);continue}");
     src = src.replace("return\"incomplete: hit step limit\"","return\"incomplete: hit step limit\"+(globalThis.__brainErr?\" (brain error: \"+globalThis.__brainErr+\")\":\"\")");
     src = src.replace("key:e.OPENAI_API_KEY,base:","key:String(e.OPENAI_API_KEY||\"\").replace(/\\s+/g,\"\"),base:");
+    src = src.replace("a=J?J.history:(n.key===s?n.history:[])","a=J?J.history:(n.key===s&&n.history?n.history:[])"); // v9.1.3: same-task rerun on a warm instance passed undefined history (crash "reading 'slice'")
     const nodeRequire2 = createRequire(import.meta.url);
     const mod = { exports: {} };
     new Function("module", "exports", "require", "globalThis", src)(mod, mod.exports, nodeRequire2, globalThis);
