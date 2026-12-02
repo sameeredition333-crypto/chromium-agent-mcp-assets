@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.1.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -15,6 +15,8 @@
 //  - recordings are saved server-side as rec-*.webm for download_file
 //  - download_file also serves saved screenshot-*.png / rec-*.webm by filename
 //  - auto-recovery: if the browser session reset, reopen the last page and retry
+//  - v9.1: run_task/start_task now surface the brain's (LLM) error instead of
+//    burning steps silently when the model call fails
 import { createRequire } from "node:module";
 
 const CORE_SHA = "1fac1dfd8c3bcfd7c04cd1a47dadbe6026a072b00de3580ea4583c8631d515c4";
@@ -32,11 +34,14 @@ async function loadCore() {
         fetch(`${CORE_BASE}${i}?v=${CACHE_BUST}`).then(r => { if (!r.ok) throw new Error(`chunk ${i}: HTTP ${r.status}`); return r.text(); })
       )
     )).join("");
-    const src = Buffer.from(b64, "base64").toString("utf8");
+    let src = Buffer.from(b64, "base64").toString("utf8");
     if (!/^[\x20-\x7e\n\r\t]*$/.test(src.slice(0, 400))) throw new Error("reassembly looks wrong (non-ascii head)");
     const { createHash } = await import("node:crypto");
     const sha = createHash("sha256").update(src).digest("hex");
     if (sha !== CORE_SHA) throw new Error(`core sha mismatch: got ${sha}, want ${CORE_SHA}`);
+    // v9.1 shim: surface silent brain (LLM) errors on run_task instead of burning steps quietly
+    src = src.replace("catch{await new Promise(T=>setTimeout(T,2e3));continue}","catch(e){await new Promise(T=>setTimeout(T,2e3));globalThis.__brainErr=String(e&&e.message||e).slice(0,300);continue}");
+    src = src.replace("return\"incomplete: hit step limit\"","return\"incomplete: hit step limit\"+(globalThis.__brainErr?\" (brain error: \"+globalThis.__brainErr+\")\":\"\")");
     const nodeRequire2 = createRequire(import.meta.url);
     const mod = { exports: {} };
     new Function("module", "exports", "require", "globalThis", src)(mod, mod.exports, nodeRequire2, globalThis);
