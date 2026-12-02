@@ -42,6 +42,7 @@ async function loadCore() {
     // v9.1 shim: surface silent brain (LLM) errors on run_task instead of burning steps quietly
     src = src.replace("catch{await new Promise(T=>setTimeout(T,2e3));continue}","catch(e){await new Promise(T=>setTimeout(T,2e3));globalThis.__brainErr=String(e&&e.message||e).slice(0,300);continue}");
     src = src.replace("return\"incomplete: hit step limit\"","return\"incomplete: hit step limit\"+(globalThis.__brainErr?\" (brain error: \"+globalThis.__brainErr+\")\":\"\")");
+    src = src.replace("key:e.OPENAI_API_KEY,base:","key:String(e.OPENAI_API_KEY||\"\").replace(/\\s+/g,\"\"),base:");
     const nodeRequire2 = createRequire(import.meta.url);
     const mod = { exports: {} };
     new Function("module", "exports", "require", "globalThis", src)(mod, mod.exports, nodeRequire2, globalThis);
@@ -235,7 +236,7 @@ export default async (req, res) => {
         if (!s || !s.page) return ok(res, req, id, "no browser page open; call open_url first, then google_login", true);
         const page = s.page;
         const em = String((args && args.email) || process.env.GOOGLE_EMAIL || "").trim();
-        const pw = String((args && args.password) || process.env.GOOGLE_PASSWORD || "");
+        const pw = String((args && args.password) || process.env.GOOGLE_PASSWORD || "").trim();
         if (!em || !pw) return ok(res, req, id, "Google login needs the account set once in the Vercel project env (dashboard > this project > Settings > Environment Variables): GOOGLE_EMAIL and GOOGLE_PASSWORD. Never paste the password in chat. Then call google_login again.", true);
         const readBody = async () => { try { return await page.evaluate(() => document.body.innerText.slice(0, 2200)); } catch (e) { return ""; } };
         const isG = (u) => /accounts\.google\.com/.test(u || "");
