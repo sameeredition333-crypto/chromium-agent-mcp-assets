@@ -189,6 +189,7 @@ export default async (req, res) => {
         const body = parseCaptured(chunks);
         const txt = resultText(body);
         if (typeof txt === "string" && txt.startsWith("opened")) {
+          try { globalThis.__lastUrl = args.url || globalThis.__lastUrl; } catch (e) {}
           try {
             const p = globalThis.__profLoad ? await globalThis.__profLoad(args.profile || "default") : null;
             const s = globalThis.__sess;
@@ -276,6 +277,7 @@ export default async (req, res) => {
           try { await page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 6000 }).then(() => { navd = true; }); } catch (e) {}
         }
         await sleep(500);
+        try { globalThis.__lastUrl = page.url(); } catch (e) {}
         return ok(res, req, id, `clicked ref ${args.ref}${navd ? " (navigated)" : ""}; now on ${page.url()}`);
       }
       if (name === "download_file" && args.file && !/^https?:/i.test(String(args.file))) {
