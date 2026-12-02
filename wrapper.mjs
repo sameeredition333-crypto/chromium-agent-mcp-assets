@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.1.3.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.2. LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -59,7 +59,7 @@ async function loadCore() {
 const CORS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
-  "access-control-allow-headers": "content-type, mcp-session-id, mcp-protocol-version, accept, authorization"
+  "access-control-allow-headers": "content-type, mcp-session-id, mcp-protocol-version, accept, authorization, x-agent-key"
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -149,6 +149,17 @@ async function listProfiles() {
 
 export default async (req, res) => {
   try {
+    if (req.method !== "OPTIONS") {
+      const expected = process.env.AGENT_TOKEN || "";
+      if (expected) {
+        let got = "";
+        try { got = req.headers["x-agent-key"] || String(req.headers.authorization || "").replace(/^Bearer\s+/i, "") || ""; } catch (e) {}
+        if (!got && req.url) { try { got = new URL(req.url, "https://x.local").searchParams.get("key") || ""; } catch (e) {} }
+        if (String(got) !== expected) {
+          return mcpSend(res, req, 401, { jsonrpc: "2.0", id: null, error: { code: -32001, message: "unauthorized: pass your key as header x-agent-key (or ?key=). Get it from the endpoint owner." } });
+        }
+      }
+    }
     let n = null;
     try { n = typeof req.body === "string" ? JSON.parse(req.body) : (req.body || null); } catch (e) { n = null; }
     const { id, method, params } = n || {};
