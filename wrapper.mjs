@@ -5,9 +5,9 @@
 import { createRequire } from "node:module";
 const nodeRequire = createRequire(import.meta.url);
 
-const CORE_SHA = "6259d2a78de8f0446aa6ab72473668da29251d7029f4c0a7e3e97271efd976a2";
+const CORE_SHA = "7e08b478d7bb61a8db66b63973087137bf8bc1883a7fec6578c7d67b6d191972";
 const CORE_BASE = "https://raw.githubusercontent.com/sameeredition333-crypto/chromium-agent-mcp-assets/main/core.c";
-const CORE_PARTS = 4;
+const CORE_PARTS = 5;
 
 let core = null, loadErr = null;
 async function loadCore() {
@@ -26,7 +26,7 @@ async function loadCore() {
     }
     const parts = [];
     for (let i = 0; i < CORE_PARTS; i++) {
-      const r = await fetch(CORE_BASE + i + "?v=5");
+      const r = await fetch(CORE_BASE + i + "?v=6");
       if (!r.ok) throw new Error("fetch core.c" + i + " -> HTTP " + r.status);
       parts.push(await r.text());
     }
