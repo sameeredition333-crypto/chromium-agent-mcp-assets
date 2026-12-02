@@ -1,3 +1,0 @@
-import { createRequire } from "node:module";
-
-const CORE_SHA = "27259bca29e9904a6557c18857cd292377efe733a7bc102442dc60482e03ef12";
