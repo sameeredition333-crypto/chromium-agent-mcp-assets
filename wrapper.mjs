@@ -1,10 +1,15 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v8.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
 //    after submitted form fills (cookies encrypted AES-256-GCM with SESSION_SECRET
 //    or a fallback key; stored in the private chromium-agent-mcp-state GitHub repo
 //    when GITHUB_TOKEN is set in the project env, else /tmp on this instance)
+//  - google_login tool (GOOGLE_EMAIL / GOOGLE_PASSWORD from the project env)
+//  - robust click: navigation race + fallback form submit so clicks navigate
+//  - every screenshot returns inline AND is saved server-side for download_file
+//  - recordings are saved server-side as rec-*.webm for download_file
+//  - auto-recovery: if the browser session reset, reopen the last page and retry
 import { createRequire } from "node:module";
 
 const CORE_SHA = "1fac1dfd8c3bcfd7c04cd1a47dadbe6026a072b00de3580ea4583c8631d515c4";
@@ -93,6 +98,11 @@ const NEW_TOOLS = [
     name: "list_sessions",
     description: "List saved session profiles with when each was saved.",
     inputSchema: { type: "object", properties: {} }
+  },
+  {
+    name: "google_login",
+    description: "Log the browser into your Google account so Gmail, Drive and every Sign-in-with-Google button on any site use it. Reads GOOGLE_EMAIL and GOOGLE_PASSWORD from the Vercel project env; pass email here only if it is not in the env. Never paste the password in chat.",
+    inputSchema: { type: "object", properties: { email: { type: "string" }, password: { type: "string" } } }
   }
 ];
 
@@ -188,6 +198,8 @@ export default async (req, res) => {
                 await sleep(400);
                 body.result.content[0].text = txt + ` | saved login restored (${cnt} cookies from "${args.profile || "default"}")`;
               }
+            } else if (s && s.page) {
+              try { await s.page.waitForFunction(() => document.readyState === "complete", { timeout: 4000 }); } catch (e) {}
             }
           } catch (e) {}
         }
@@ -207,7 +219,128 @@ export default async (req, res) => {
         }
         return oe(JSON.stringify(body));
       }
-      return core(req, res);
+      if (name === "google_login") {
+        const s = globalThis.__sess;
+        if (!s || !s.page) return ok(res, req, id, "no browser page open; call open_url first, then google_login", true);
+        const page = s.page;
+        const em = String((args && args.email) || process.env.GOOGLE_EMAIL || "").trim();
+        const pw = String((args && args.password) || process.env.GOOGLE_PASSWORD || "");
+        if (!em || !pw) return ok(res, req, id, "Google login needs the account set once in the Vercel project env (dashboard > this project > Settings > Environment Variables): GOOGLE_EMAIL and GOOGLE_PASSWORD (an App Password is the safe choice). Never paste the password in chat. Then call google_login again.", true);
+        try { await page.goto("https://myaccount.google.com", { waitUntil: "domcontentloaded", timeout: 30000 }); } catch (e) {}
+        await sleep(1500);
+        if (!/accounts\.google\.com|ServiceLogin|signin/.test(page.url())) {
+          try { if (globalThis.__profSave) await globalThis.__profSave("google"); } catch (e) {}
+          return ok(res, req, id, "already logged in to Google as " + em + " (on " + page.url() + "). Gmail, Drive and Sign-in-with-Google buttons on every site now use this account.");
+        }
+        try { await page.goto("https://accounts.google.com/ServiceLogin?continue=https://myaccount.google.com", { waitUntil: "domcontentloaded", timeout: 30000 }); } catch (e) {}
+        await sleep(1500);
+        const emIn = await page.$('input[type="email"]');
+        if (!emIn) return ok(res, req, id, "Google did not show the email field (now on " + page.url() + "); it may be blocking this browser. Try again, or use an App Password as GOOGLE_PASSWORD.", true);
+        await emIn.type(em, { delay: 40 });
+        try { await page.click("#identifierNext"); } catch (e) {}
+        await sleep(2500);
+        const pwIn = await page.$('input[type="password"]');
+        if (!pwIn) {
+          let tx = ""; try { tx = await page.evaluate(() => document.body.innerText.slice(0, 400)); } catch (e) {}
+          return ok(res, req, id, "Google stopped at the email step (now on " + page.url() + "). Page says: " + tx.replace(/\s+/g, " ").slice(0, 200), true);
+        }
+        await pwIn.type(pw, { delay: 40 });
+        try { await page.click("#passwordNext"); } catch (e) {}
+        await sleep(4000);
+        const u2 = page.url();
+        let body2 = ""; try { body2 = await page.evaluate(() => document.body.innerText.slice(0, 600)); } catch (e) {}
+        if (/accounts\.google\.com/.test(u2) && (/challenge|lookup/.test(u2) || /2-Step|Verify it|confirm it/i.test(body2)))
+          return ok(res, req, id, "Google asked for a verification step (now on " + u2 + "). A browser agent cannot pass it: in myaccount.google.com/security create an App Password (or approve this device), put it in GOOGLE_PASSWORD in the Vercel env, and call google_login again.", true);
+        if (/accounts\.google\.com/.test(u2)) return ok(res, req, id, "Google login did not complete (now on " + u2 + "). Page says: " + body2.replace(/\s+/g, " ").slice(0, 200), true);
+        try { if (globalThis.__profSave) await globalThis.__profSave("google"); } catch (e) {}
+        return ok(res, req, id, "logged in to Google as " + em + " (now on " + u2 + "). Google cookies are active for every site in this browser: Gmail, Drive and Sign-in-with-Google buttons all use this account. Saved as profile \"google\" so future sessions restore it.");
+      }
+      if (name === "click") {
+        const s = globalThis.__sess;
+        if (!s || !s.page) return ok(res, req, id, "no browser page open; call open_url first", true);
+        const page = s.page;
+        const sel = `[data-ai-ref="${args.ref}"]`;
+        try { await page.waitForSelector(sel, { timeout: 5000 }); } catch (e) {}
+        let before = ""; try { before = page.url(); } catch (e) { return ok(res, req, id, "browser session was reset; reopening your last page", true); }
+        let navd = false;
+        const nav = page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 8000 }).then(() => { navd = true; }).catch(() => {});
+        try {
+          await page.click(sel, { timeout: 8000 });
+        } catch (e) {
+          try { await page.evaluate((q) => { const el = document.querySelector(q); if (!el) throw new Error("ref gone"); el.click(); }, sel); } catch (e2) {}
+        }
+        await nav;
+        if (!navd && page.url() === before) {
+          try { await page.evaluate((q) => { const el = document.querySelector(q); if (!el) return; const f = el.closest && el.closest("form"); if (f) { if (f.requestSubmit) f.requestSubmit(); else f.submit(); } }, sel); } catch (e) {}
+          try { await page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 6000 }).then(() => { navd = true; }); } catch (e) {}
+        }
+        await sleep(500);
+        return ok(res, req, id, `clicked ref ${args.ref}${navd ? " (navigated)" : ""}; now on ${page.url()}`);
+      }
+      if (name === "screenshot") {
+        const rel = capture(res);
+        await core(req, res);
+        const { oe, chunks } = rel();
+        const body = parseCaptured(chunks);
+        const txt = resultText(body);
+        if (typeof txt === "string" && txt.startsWith("data:image/png;base64,")) {
+          try {
+            const fs = (await import("node:fs")).default;
+            const b64 = txt.slice("data:image/png;base64,".length);
+            const buf = Buffer.from(b64, "base64");
+            const fname = "screenshot-" + Date.now() + ".png";
+            try { fs.mkdirSync("/tmp/outputs", { recursive: true }); } catch (e) {}
+            fs.writeFileSync("/tmp/outputs/" + fname, buf);
+            const kb = Math.round(buf.length / 102.4) / 10;
+            body.result.content = [
+              { type: "image", data: b64, mimeType: "image/png" },
+              { type: "text", text: "screenshot saved on the server as " + fname + " (" + kb + " KB); to keep it, call download_file with file: \"" + fname + "\"" }
+            ];
+          } catch (e) {}
+        }
+        return oe(JSON.stringify(body));
+      }
+      if (name === "stop_recording" || name === "record_page") {
+        const rel = capture(res);
+        await core(req, res);
+        const { oe, chunks } = rel();
+        const body = parseCaptured(chunks);
+        const txt = resultText(body);
+        if (typeof txt === "string" && txt.includes("data:video/webm;base64,")) {
+          try {
+            const fs = (await import("node:fs")).default;
+            const i = txt.indexOf("data:video/webm;base64,");
+            const head = txt.slice(0, i).trim();
+            const b64 = txt.slice(i + "data:video/webm;base64,".length);
+            const buf = Buffer.from(b64, "base64");
+            const fname = "rec-" + Date.now() + ".webm";
+            try { fs.mkdirSync("/tmp/outputs", { recursive: true }); } catch (e) {}
+            fs.writeFileSync("/tmp/outputs/" + fname, buf);
+            const kb = Math.round(buf.length / 102.4) / 10;
+            body.result.content[0].text = head + " (video saved on the server as " + fname + ", " + kb + " KB; call download_file with file: \"" + fname + "\" to get it)";
+          } catch (e) {}
+        }
+        return oe(JSON.stringify(body));
+      }
+      const relAll = capture(res);
+      await core(req, res);
+      const { oe: oeAll, chunks: chunksAll } = relAll();
+      const bodyAll = parseCaptured(chunksAll);
+      const txtAll = resultText(bodyAll);
+      if (typeof txtAll === "string" && /browser session was reset/.test(txtAll) && globalThis.__lastUrl) {
+        const fake = { body: JSON.stringify({ jsonrpc: "2.0", id: 999000, method: "tools/call", params: { name: "open_url", arguments: { url: globalThis.__lastUrl } } }), headers: {} };
+        try { await core(fake, res); } catch (e) {}
+        const relRetry = capture(res);
+        try { await core(req, res); } catch (e) {}
+        const { oe: oeRetry, chunks: chunksRetry } = relRetry();
+        const bodyRetry = parseCaptured(chunksRetry);
+        const txtRetry = resultText(bodyRetry) || "";
+        if (bodyRetry && bodyRetry.result && bodyRetry.result.content) {
+          bodyRetry.result.content[0].text = "session had reset; auto-reopened " + globalThis.__lastUrl + " with your saved login and retried. " + txtRetry;
+          return oeRetry(JSON.stringify(bodyRetry));
+        }
+      }
+      return oeAll(JSON.stringify(bodyAll));
     }
 
     if (method === "tools/list") {
