@@ -1,7 +1,7 @@
 // Chromium AI Agent — hosted MCP handler (streamable HTTP, stateless).
-// Deps load via dynamic import() (Vercel's runtime blocks require() of ESM),
-// the core is fetched from checksummed GitHub chunks and required through
-// createRequire. Failures come back as JSON with a filesystem probe.
+// Deps are provided by the stub via globalThis.__deps (imported where
+// resolution works); the core is fetched from checksummed GitHub chunks and
+// required through createRequire. Failures come back as JSON with a probe.
 import { createRequire } from "node:module";
 const nodeRequire = createRequire(import.meta.url);
 
@@ -13,12 +13,17 @@ let core = null, loadErr = null;
 async function loadCore() {
   if (core || loadErr) return;
   try {
-    const pp = await import("puppeteer-core");
-    const puppeteer = pp.default ?? pp;
-    const cm = await import("@sparticuz/chromium-min");
-    let chromium = cm.default ?? cm;
-    if (chromium && chromium.default) chromium = chromium.default;
-    globalThis.__deps = { puppeteer, chromium };
+    let puppeteer, chromium;
+    if (globalThis.__deps) {
+      ({ puppeteer, chromium } = globalThis.__deps);
+    } else {
+      const pp = await import("puppeteer-core");
+      puppeteer = pp.default ?? pp;
+      const cm = await import("@sparticuz/chromium-min");
+      chromium = cm.default ?? cm;
+      if (chromium && chromium.default) chromium = chromium.default;
+      globalThis.__deps = { puppeteer, chromium };
+    }
     const parts = [];
     for (let i = 0; i < CORE_PARTS; i++) {
       const r = await fetch(CORE_BASE + i);
@@ -34,10 +39,9 @@ async function loadCore() {
     core = nodeRequire("/tmp/mcp-core.js");
   } catch (e) {
     const fs = await import("node:fs");
-    const probe = { task: [], nmExists: false, nmList: [], tmpNm: false };
+    const probe = { task: [], nmExists: false, nmList: [] };
     try { probe.task = fs.readdirSync("/var/task").slice(0, 30); } catch (_) {}
     try { probe.nmExists = fs.existsSync("/var/task/node_modules"); if (probe.nmExists) probe.nmList = fs.readdirSync("/var/task/node_modules").slice(0, 25); } catch (_) {}
-    try { probe.tmpNm = fs.existsSync("/tmp/node_modules"); } catch (_) {}
     loadErr = String((e && e.stack) || e).slice(0, 600) + " | PROBE " + JSON.stringify(probe);
   }
 }
