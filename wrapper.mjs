@@ -343,7 +343,9 @@ export default async (req, res) => {
       const txtAll = resultText(bodyAll);
       if (typeof txtAll === "string" && /browser session was reset/.test(txtAll) && globalThis.__lastUrl) {
         const fake = { body: JSON.stringify({ jsonrpc: "2.0", id: 999000, method: "tools/call", params: { name: "open_url", arguments: { url: globalThis.__lastUrl } } }), headers: {} };
+        const relFake = capture(res);
         try { await core(fake, res); } catch (e) {}
+        relFake();
         const relRetry = capture(res);
         try { await core(req, res); } catch (e) {}
         const { oe: oeRetry, chunks: chunksRetry } = relRetry();
