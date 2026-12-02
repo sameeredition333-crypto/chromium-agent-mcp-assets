@@ -5,7 +5,11 @@
 //    after submitted form fills (cookies encrypted AES-256-GCM with SESSION_SECRET
 //    or a fallback key; stored in the private chromium-agent-mcp-state GitHub repo
 //    when GITHUB_TOKEN is set in the project env, else /tmp on this instance)
-//  - google_login tool (GOOGLE_EMAIL / GOOGLE_PASSWORD from the project env)
+//  - google_login tool: fills the email/password from GOOGLE_EMAIL / GOOGLE_PASSWORD
+//    in the project env and handles Google's phone approval: reads the number shown,
+//    reports it so the user taps Yes + that number on their phone, then resumes and
+//    saves the login (profiles "google" and "default"). Also accepts a code arg for
+//    SMS-code challenges the user dictates.
 //  - robust click: navigation race + fallback form submit so clicks navigate
 //  - every screenshot returns inline AND is saved server-side for download_file
 //  - recordings are saved server-side as rec-*.webm for download_file
@@ -102,8 +106,8 @@ const NEW_TOOLS = [
   },
   {
     name: "google_login",
-    description: "Log the browser into your Google account so Gmail, Drive and every Sign-in-with-Google button on any site use it. Reads GOOGLE_EMAIL and GOOGLE_PASSWORD from the Vercel project env; pass email here only if it is not in the env. Never paste the password in chat.",
-    inputSchema: { type: "object", properties: { email: { type: "string" }, password: { type: "string" } } }
+    description: "Log the browser into your Google account so Gmail, Drive, Meet, Calendar and every Sign-in-with-Google button on any site use it. Reads GOOGLE_EMAIL and GOOGLE_PASSWORD from the Vercel project env. Handles Google's phone approval: reports the number to tap on your phone, then finishes when you approve. If Google asks for an SMS code, call again with code. Never paste the password in chat.",
+    inputSchema: { type: "object", properties: { email: { type: "string" }, password: { type: "string" }, code: { type: "string" } } }
   }
 ];
 
@@ -227,35 +231,68 @@ export default async (req, res) => {
         const page = s.page;
         const em = String((args && args.email) || process.env.GOOGLE_EMAIL || "").trim();
         const pw = String((args && args.password) || process.env.GOOGLE_PASSWORD || "");
-        if (!em || !pw) return ok(res, req, id, "Google login needs the account set once in the Vercel project env (dashboard > this project > Settings > Environment Variables): GOOGLE_EMAIL and GOOGLE_PASSWORD (an App Password is the safe choice). Never paste the password in chat. Then call google_login again.", true);
-        try { await page.goto("https://myaccount.google.com", { waitUntil: "domcontentloaded", timeout: 30000 }); } catch (e) {}
-        await sleep(1500);
-        if (!/accounts\.google\.com|ServiceLogin|signin/.test(page.url())) {
-          try { if (globalThis.__profSave) await globalThis.__profSave("google"); } catch (e) {}
-          return ok(res, req, id, "already logged in to Google as " + em + " (on " + page.url() + "). Gmail, Drive and Sign-in-with-Google buttons on every site now use this account.");
+        if (!em || !pw) return ok(res, req, id, "Google login needs the account set once in the Vercel project env (dashboard > this project > Settings > Environment Variables): GOOGLE_EMAIL and GOOGLE_PASSWORD. Never paste the password in chat. Then call google_login again.", true);
+        const readBody = async () => { try { return await page.evaluate(() => document.body.innerText.slice(0, 2200)); } catch (e) { return ""; } };
+        const isG = (u) => /accounts\.google\.com/.test(u || "");
+        const resumed = isG(page.url());
+        if (!resumed) {
+          try { await page.goto("https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmyaccount.google.com&hl=en", { waitUntil: "domcontentloaded", timeout: 20000 }); } catch (e) {}
+          await sleep(2000);
         }
-        try { await page.goto("https://accounts.google.com/ServiceLogin?continue=https://myaccount.google.com", { waitUntil: "domcontentloaded", timeout: 30000 }); } catch (e) {}
-        await sleep(1500);
-        const emIn = await page.$('input[type="email"]');
-        if (!emIn) return ok(res, req, id, "Google did not show the email field (now on " + page.url() + "); it may be blocking this browser. Try again, or use an App Password as GOOGLE_PASSWORD.", true);
-        await emIn.type(em, { delay: 40 });
-        try { await page.click("#identifierNext"); } catch (e) {}
-        await sleep(2500);
-        const pwIn = await page.$('input[type="password"]');
-        if (!pwIn) {
-          let tx = ""; try { tx = await page.evaluate(() => document.body.innerText.slice(0, 400)); } catch (e) {}
-          return ok(res, req, id, "Google stopped at the email step (now on " + page.url() + "). Page says: " + tx.replace(/\s+/g, " ").slice(0, 200), true);
+        const deadline = Date.now() + 40000;
+        const wait = () => { const left = deadline - Date.now(); return left > 3000 ? sleep(3000) : sleep(Math.max(500, left)); };
+        while (Date.now() < deadline) {
+          const u = page.url();
+          const body = await readBody();
+          const low = body.toLowerCase();
+          if (!isG(u)) {
+            try { await globalThis.__profSave("google"); } catch (e) {}
+            try { await globalThis.__profSave("default"); } catch (e) {}
+            return ok(res, req, id, "logged in to Google as " + em + " (now on " + u + "). Gmail, Drive, Meet and Calendar all open with this account in this browser now, and every Sign-in-with-Google button on any website uses it. Saved as profiles \"google\" and \"default\" so future sessions open logged in.");
+          }
+          if (/wrong password|couldn'?t sign you in|couldn't find your google account/.test(low))
+            return ok(res, req, id, "Google rejected the sign-in: " + body.replace(/\s+/g, " ").slice(0, 200) + " Check the password saved in the project env (an App Password avoids most of this).", true);
+          if (/v3\/signin\/identifier/.test(u)) {
+            const eIn = await page.$('input[type="email"]');
+            if (eIn) {
+              try { await eIn.click({ clickCount: 3 }); } catch (e) {}
+              await eIn.type(em, { delay: 30 });
+              try { await page.click("#identifierNext"); } catch (e) {}
+              await wait(); continue;
+            }
+          }
+          if (/v3\/signin\/pwd/.test(u)) {
+            const pIn = await page.$('input[type="password"]');
+            if (pIn) {
+              try { await pIn.click({ clickCount: 3 }); } catch (e) {}
+              await pIn.type(pw, { delay: 30 });
+              try { await page.click("#passwordNext"); } catch (e) {}
+              await wait(); continue;
+            }
+          }
+          if (args && args.code) {
+            const cIn = await page.$('input[type="tel"], input[id="idvPin"], input[name="idvPin"]');
+            if (cIn) {
+              await cIn.type(String(args.code), { delay: 30 });
+              try { await page.click("#idvPreregisteredPhoneNext"); } catch (e) { try { await page.keyboard.press("Enter"); } catch (e2) {} }
+              await wait(); continue;
+            }
+          }
+          const promptHit = /tap yes|did you just try|google sent a notification|check notifications|check your google|verify it'?s you|confirm it'?s you/i.test(body);
+          if (promptHit) {
+            const nums = body.match(/\b\d{1,3}\b/g) || [];
+            const num = nums.length ? nums[nums.length - 1] : null;
+            if (!resumed) {
+              return ok(res, req, id, "Google is asking you to approve this sign-in on your phone. On your phone: tap Yes on the Google notification, then tap the number " + (num || "shown on the sign-in screen") + " (the same number is on the sign-in screen). The moment you do, say \"check google login\" and I will finish the sign-in.");
+            }
+            await wait(); continue;
+          }
+          if (/2-step|verification code|enter the code|verify your phone/i.test(low) && low.length > 60) {
+            return ok(res, req, id, "Google is showing a verification step: " + body.replace(/\s+/g, " ").slice(0, 280) + " If it asks for a code, tell me the code and I will call google_login again with it.", true);
+          }
+          await wait();
         }
-        await pwIn.type(pw, { delay: 40 });
-        try { await page.click("#passwordNext"); } catch (e) {}
-        await sleep(4000);
-        const u2 = page.url();
-        let body2 = ""; try { body2 = await page.evaluate(() => document.body.innerText.slice(0, 600)); } catch (e) {}
-        if (/accounts\.google\.com/.test(u2) && (/challenge|lookup/.test(u2) || /2-Step|Verify it|confirm it/i.test(body2)))
-          return ok(res, req, id, "Google asked for a verification step (now on " + u2 + "). A browser agent cannot pass it: in myaccount.google.com/security create an App Password (or approve this device), put it in GOOGLE_PASSWORD in the Vercel env, and call google_login again.", true);
-        if (/accounts\.google\.com/.test(u2)) return ok(res, req, id, "Google login did not complete (now on " + u2 + "). Page says: " + body2.replace(/\s+/g, " ").slice(0, 200), true);
-        try { if (globalThis.__profSave) await globalThis.__profSave("google"); } catch (e) {}
-        return ok(res, req, id, "logged in to Google as " + em + " (now on " + u2 + "). Google cookies are active for every site in this browser: Gmail, Drive and Sign-in-with-Google buttons all use this account. Saved as profile \"google\" so future sessions restore it.");
+        return ok(res, req, id, (resumed ? "still waiting on the phone approval" : "Google sign-in did not finish in the time window") + " (now on " + page.url() + "). Approve the prompt on your phone, then say \"check google login\".", true);
       }
       if (name === "click") {
         const s = globalThis.__sess;
