@@ -9,6 +9,7 @@
 //  - robust click: navigation race + fallback form submit so clicks navigate
 //  - every screenshot returns inline AND is saved server-side for download_file
 //  - recordings are saved server-side as rec-*.webm for download_file
+//  - download_file also serves saved screenshot-*.png / rec-*.webm by filename
 //  - auto-recovery: if the browser session reset, reopen the last page and retry
 import { createRequire } from "node:module";
 
@@ -276,6 +277,19 @@ export default async (req, res) => {
         }
         await sleep(500);
         return ok(res, req, id, `clicked ref ${args.ref}${navd ? " (navigated)" : ""}; now on ${page.url()}`);
+      }
+      if (name === "download_file" && args.file && !/^https?:/i.test(String(args.file))) {
+        const fs = (await import("node:fs")).default;
+        const safe = String(args.file).replace(/[^A-Za-z0-9._-]/g, "");
+        const path = "/tmp/outputs/" + safe;
+        let buf = null;
+        try { buf = fs.readFileSync(path); } catch (e) {}
+        if (buf) {
+          const b64 = buf.toString("base64");
+          const mime = /\.png$/i.test(safe) ? "image/png" : /\.webm$/i.test(safe) ? "video/webm" : /\.pdf$/i.test(safe) ? "application/pdf" : "application/octet-stream";
+          return ok(res, req, id, "data:" + mime + ";base64," + b64);
+        }
+        return ok(res, req, id, "no saved file named \"" + safe + "\" on this server instance. Screenshots and recordings are saved on the instance that made them; take a fresh one right before downloading.", true);
       }
       if (name === "screenshot") {
         const rel = capture(res);
