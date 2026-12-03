@@ -262,15 +262,20 @@ export default async (req, res) => {
         return oe(JSON.stringify(body));
       }
       if (name === "google_login") {
-        const s = globalThis.__sess;
-        if (!s || !s.page) return ok(res, req, id, "no browser page open; call open_url first, then google_login", true);
+        let s = globalThis.__sess;
+        if (!s || !s.page) {
+          const fake = { body: JSON.stringify({ jsonrpc: "2.0", id: 999001, method: "tools/call", params: { name: "open_url", arguments: { url: "https://mail.google.com" } } }), headers: {} };
+          try { await core(fake, res); } catch (e) {}
+          s = globalThis.__sess;
+          if (!s || !s.page) return ok(res, req, id, "could not open a browser page for the Google sign-in; call open_url first, then google_login", true);
+        }
         const page = s.page;
         const em = String((args && args.email) || process.env.GOOGLE_EMAIL || "").trim();
         const pw = String((args && args.password) || process.env.GOOGLE_PASSWORD || "");
         if (!em) return ok(res, req, id, "no Google account known for this key: pass email as an argument (and password), or store GOOGLE_EMAIL and GOOGLE_PASSWORD in the Vercel project env for the owner's account.", true);
         const readBody = async () => { try { return await page.evaluate(() => document.body.innerText.slice(0, 3000)); } catch (e) { return ""; } };
         const FLOW = (u) => /accounts\.google\.com\/(v3\/signin|signin\/v2|ServiceLogin)/.test(u || "");
-        const SIGNED_IN = (u) => /myaccount\.google\.com|mail\.google\.com/.test(u || "");
+        const SIGNED_IN = (u) => { try { return /(^|\.)(mail|myaccount|calendar|drive|docs)\.google\.com$/.test(new URL(u || "").host); } catch (e) { return false; } };
         const finish = async (extra) => {
           try { await globalThis.__profSave("google"); } catch (e) {}
           try { await globalThis.__profSave("default"); } catch (e) {}
