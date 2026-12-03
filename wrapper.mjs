@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.2. LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.3. LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -19,11 +19,11 @@
 //    burning steps silently when the model call fails
 import { createRequire } from "node:module";
 
-const CORE_SHA = "1fac1dfd8c3bcfd7c04cd1a47dadbe6026a072b00de3580ea4583c8631d515c4";
+const CORE_SHA = "6bd82b6e7bb5810936dfe6561585e0ad06ac4917c3e69790ed6a964286bd7c85";
 const CORE_BASE = "https://raw.githubusercontent.com/sameeredition333-crypto/chromium-agent-mcp-assets/main/core.c";
-const CORE_PARTS = 5;
+const CORE_PARTS = 6;
 const STATE_API = "https://api.github.com/repos/sameeredition333-crypto/chromium-agent-mcp-state/contents/profiles";
-const CACHE_BUST = "8";
+const CACHE_BUST = "9";
 
 let core = null, loadErr = null;
 async function loadCore() {
@@ -113,7 +113,7 @@ const NEW_TOOLS = [
   },
   {
     name: "google_login",
-    description: "Log the browser into your Google account so Gmail, Drive, Meet, Calendar and every Sign-in-with-Google button on any site use it. Reads GOOGLE_EMAIL and GOOGLE_PASSWORD from the Vercel project env. Handles Google's phone approval: reports the number to tap on your phone, then finishes when you approve. If Google asks for an SMS code, call again with code. Never paste the password in chat.",
+    description: "Log the browser into a Google account so Gmail, Drive, Meet, Calendar and every Sign-in-with-Google button on any site use it. Each caller passes its OWN email and password as arguments (sessions are stored separately per key), or omits them to use the owner's account from the Vercel env. It fills the steps itself: email, account picker, password, phone approval (returns the number to tap Yes + that number on the phone; call again after approving) and SMS-code steps (call again with code). If no password is known it stops at the password step and says so. Never paste the password in chat.",
     inputSchema: { type: "object", properties: { email: { type: "string" }, password: { type: "string" }, code: { type: "string" } } }
   }
 ];
@@ -121,7 +121,8 @@ const NEW_TOOLS = [
 async function listProfiles() {
   if (process.env.GITHUB_TOKEN) {
     try {
-      const r = await fetch(STATE_API, { headers: { Authorization: "Bearer " + process.env.GITHUB_TOKEN, "User-Agent": "chromium-agent" } });
+      const base = STATE_API + (process.env.CHROMIUM_PROFILE_NS ? "/" + process.env.CHROMIUM_PROFILE_NS : "");
+      const r = await fetch(base, { headers: { Authorization: "Bearer " + process.env.GITHUB_TOKEN, "User-Agent": "chromium-agent" } });
       if (!r.ok) return [];
       const j = await r.json();
       const out = [];
@@ -138,7 +139,7 @@ async function listProfiles() {
   }
   try {
     const fs = await import("node:fs");
-    const dir = "/tmp/chromium-agent-profiles";
+    const dir = process.env.CHROMIUM_PROFILES_DIR || "/tmp/chromium-agent-profiles";
     return fs.readdirSync(dir).filter(f => f.endsWith(".json")).map(f => {
       let saved = null;
       try { saved = JSON.parse(fs.readFileSync(dir + "/" + f, "utf8")).saved; } catch (e) {}
@@ -158,6 +159,23 @@ export default async (req, res) => {
         if (String(got) !== expected) {
           return mcpSend(res, req, 401, { jsonrpc: "2.0", id: null, error: { code: -32001, message: "unauthorized: pass your key as header x-agent-key (or ?key=). Get it from the endpoint owner." } });
         }
+        // v9.3 per-user separation: each key gets its own cookie store + state-repo namespace
+        try {
+          const { createHash } = await import("node:crypto");
+          const uk = createHash("sha256").update(String(got)).digest("hex").slice(0, 12);
+          process.env.CHROMIUM_PROFILE_NS = uk;
+          const udir = "/tmp/chromium-agent-profiles-u/" + uk;
+          const fsU = await import("node:fs");
+          try { fsU.mkdirSync(udir, { recursive: true }); } catch (e) {}
+          try {
+            if (!fsU.existsSync(udir + "/default.json")) {
+              for (const f of fsU.readdirSync("/tmp/chromium-agent-profiles")) {
+                if (f.endsWith(".json")) { try { fsU.copyFileSync("/tmp/chromium-agent-profiles/" + f, udir + "/" + f); } catch (e) {} }
+              }
+            }
+          } catch (e) {}
+          process.env.CHROMIUM_PROFILES_DIR = udir;
+        } catch (e) {}
       }
     }
     let n = null;
@@ -248,69 +266,94 @@ export default async (req, res) => {
         if (!s || !s.page) return ok(res, req, id, "no browser page open; call open_url first, then google_login", true);
         const page = s.page;
         const em = String((args && args.email) || process.env.GOOGLE_EMAIL || "").trim();
-        const pw = String((args && args.password) || process.env.GOOGLE_PASSWORD || "").trim();
-        if (!em || !pw) return ok(res, req, id, "Google login needs the account set once in the Vercel project env (dashboard > this project > Settings > Environment Variables): GOOGLE_EMAIL and GOOGLE_PASSWORD. Never paste the password in chat. Then call google_login again.", true);
-        const readBody = async () => { try { return await page.evaluate(() => document.body.innerText.slice(0, 2200)); } catch (e) { return ""; } };
-        const isG = (u) => /accounts\.google\.com/.test(u || "");
-        const resumed = isG(page.url());
-        if (!resumed) {
-          try { await page.goto("https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmyaccount.google.com&hl=en", { waitUntil: "domcontentloaded", timeout: 20000 }); } catch (e) {}
-          await sleep(2000);
+        const pw = String((args && args.password) || process.env.GOOGLE_PASSWORD || "");
+        if (!em) return ok(res, req, id, "no Google account known for this key: pass email as an argument (and password), or store GOOGLE_EMAIL and GOOGLE_PASSWORD in the Vercel project env for the owner's account.", true);
+        const readBody = async () => { try { return await page.evaluate(() => document.body.innerText.slice(0, 3000)); } catch (e) { return ""; } };
+        const FLOW = (u) => /accounts\.google\.com\/(v3\/signin|signin\/v2|ServiceLogin)/.test(u || "");
+        const SIGNED_IN = (u) => /myaccount\.google\.com|mail\.google\.com/.test(u || "");
+        const finish = async (extra) => {
+          try { await globalThis.__profSave("google"); } catch (e) {}
+          try { await globalThis.__profSave("default"); } catch (e) {}
+          return ok(res, req, id, "logged in to Google as " + em + " (now on " + page.url() + "). Gmail, Drive, Meet and Calendar all use this account in this browser now, and every Sign-in-with-Google button on any website uses it. Saved as profiles \"google\" and \"default\" so future sessions open logged in." + (extra ? " " + extra : ""));
+        };
+        const startUrl = page.url();
+        if (SIGNED_IN(startUrl)) return finish("(the browser was already signed in)");
+        if (!FLOW(startUrl)) {
+          try { await page.goto("https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fmyaccount.google.com%2F&hl=en&flowName=GlifWebSignIn&flowEntry=ServiceLogin", { waitUntil: "domcontentloaded", timeout: 25000 }); } catch (e) {}
+          await sleep(2500);
         }
-        const deadline = Date.now() + 40000;
+        const deadline = Date.now() + 44000;
         const wait = () => { const left = deadline - Date.now(); return left > 3000 ? sleep(3000) : sleep(Math.max(500, left)); };
         while (Date.now() < deadline) {
           const u = page.url();
           const body = await readBody();
           const low = body.toLowerCase();
-          if (!isG(u)) {
-            try { await globalThis.__profSave("google"); } catch (e) {}
-            try { await globalThis.__profSave("default"); } catch (e) {}
-            return ok(res, req, id, "logged in to Google as " + em + " (now on " + u + "). Gmail, Drive, Meet and Calendar all open with this account in this browser now, and every Sign-in-with-Google button on any website uses it. Saved as profiles \"google\" and \"default\" so future sessions open logged in.");
-          }
-          if (/wrong password|couldn'?t sign you in|couldn't find your google account/.test(low))
-            return ok(res, req, id, "Google rejected the sign-in: " + body.replace(/\s+/g, " ").slice(0, 200) + " Check the password saved in the project env (an App Password avoids most of this).", true);
-          if (/v3\/signin\/identifier/.test(u)) {
+          if (SIGNED_IN(u)) return finish();
+          if (!FLOW(u)) return finish("(left the sign-in flow to " + u + ")");
+          if (/browser or app may not be secure|this browser or app isn/i.test(low))
+            return ok(res, req, id, "Google blocked this automated browser at sign-in: " + body.replace(/\s+/g, " ").slice(0, 180) + " This is Google's automation wall, not a wrong password; try again later or sign this browser in by hand once and call save_session.", true);
+          if (/wrong password|that password/i.test(low) && /try again/i.test(low))
+            return ok(res, req, id, "Google rejected the password for " + em + ". Call google_login again with the correct password as the password argument (never paste it in chat).", true);
+          if (/couldn.?t find your google account/i.test(low))
+            return ok(res, req, id, "Google could not find the account " + em + ". Check the email address and call google_login again with the right one.", true);
+          if (/v3\/signin\/identifier/.test(u) || /ServiceLogin/.test(u)) {
             const eIn = await page.$('input[type="email"]');
             if (eIn) {
-              try { await eIn.click({ clickCount: 3 }); } catch (e) {}
-              await eIn.type(em, { delay: 30 });
-              try { await page.click("#identifierNext"); } catch (e) {}
+              const cur = await eIn.evaluate((el) => el.value).catch(() => "");
+              if (String(cur).trim() !== em) {
+                try { await eIn.click({ clickCount: 3 }); } catch (e) {}
+                await eIn.type(em, { delay: 40 });
+              }
+              if (!/enter an email|find your google account|valid email/i.test(low)) {
+                try { await page.click("#identifierNext"); } catch (e) { try { await eIn.press("Enter"); } catch (e2) {} }
+              }
               await wait(); continue;
             }
           }
-          if (/v3\/signin\/pwd/.test(u)) {
+          if (/choose an account|use another account/i.test(low)) {
+            const rows = await page.$$('[data-identifier], div[role="link"], div[role="option"]').catch(() => []);
+            let picked = false;
+            for (const r of rows) {
+              const t = (await r.evaluate((el) => (el.getAttribute ? el.getAttribute("data-identifier") : "") || el.innerText || "").catch(() => "")) || "";
+              if (t.toLowerCase().includes(em.toLowerCase())) { try { await r.click(); } catch (e) {} picked = true; break; }
+            }
+            if (!picked) {
+              for (const r of rows) {
+                const t = (await r.evaluate((el) => el.innerText || "").catch(() => "")) || "";
+                if (/use another account/i.test(t)) { try { await r.click(); } catch (e) {} picked = true; break; }
+              }
+            }
+            await wait(); continue;
+          }
+          if (/v3\/signin\/pwd/.test(u) || (await page.$('input[type="password"]').catch(() => null))) {
             const pIn = await page.$('input[type="password"]');
             if (pIn) {
+              if (!pw) return ok(res, req, id, "NEED_PASSWORD: Google is at the password step for " + em + " but no password is available (none was passed and none is stored for this key). Call google_login again with password to finish.", true);
               try { await pIn.click({ clickCount: 3 }); } catch (e) {}
-              await pIn.type(pw, { delay: 30 });
-              try { await page.click("#passwordNext"); } catch (e) {}
+              await pIn.type(pw, { delay: 40 });
+              try { await page.click("#passwordNext"); } catch (e) { try { await pIn.press("Enter"); } catch (e2) {} }
               await wait(); continue;
             }
           }
           if (args && args.code) {
             const cIn = await page.$('input[type="tel"], input[id="idvPin"], input[name="idvPin"]');
             if (cIn) {
-              await cIn.type(String(args.code), { delay: 30 });
-              try { await page.click("#idvPreregisteredPhoneNext"); } catch (e) { try { await page.keyboard.press("Enter"); } catch (e2) {} }
+              await cIn.type(String(args.code), { delay: 40 });
+              try { await page.click("#idvPreregisteredPhoneNext"); } catch (e) { try { await cIn.press("Enter"); } catch (e2) {} }
               await wait(); continue;
             }
           }
-          const promptHit = /tap yes|did you just try|google sent a notification|check notifications|check your google|verify it'?s you|confirm it'?s you/i.test(body);
+          const promptHit = /did you just try|check notifications|google sent a notification|verify it.?s you|confirm it.?s you|tap yes|check your google/i.test(body);
           if (promptHit) {
             const nums = body.match(/\b\d{1,3}\b/g) || [];
             const num = nums.length ? nums[nums.length - 1] : null;
-            if (!resumed) {
-              return ok(res, req, id, "Google is asking you to approve this sign-in on your phone. On your phone: tap Yes on the Google notification, then tap the number " + (num || "shown on the sign-in screen") + " (the same number is on the sign-in screen). The moment you do, say \"check google login\" and I will finish the sign-in.");
-            }
-            await wait(); continue;
+            return ok(res, req, id, "WAITING_APPROVAL: Google is asking to confirm this sign-in on the phone of " + em + ". On that phone: open the Google notification, tap Yes, then tap the number " + (num || "shown on the sign-in screen") + " (the same number is on the sign-in screen). When you have approved, call google_login again (no arguments needed) and it will finish and save the login.");
           }
-          if (/2-step|verification code|enter the code|verify your phone/i.test(low) && low.length > 60) {
-            return ok(res, req, id, "Google is showing a verification step: " + body.replace(/\s+/g, " ").slice(0, 280) + " If it asks for a code, tell me the code and I will call google_login again with it.", true);
-          }
+          if (/2-step|verification code|enter the code|get a verification|verify your phone/i.test(low) && low.length > 60)
+            return ok(res, req, id, "NEED_CODE: Google wants a verification code: " + body.replace(/\s+/g, " ").slice(0, 240) + " Call google_login again with code set to the 6-digit code.", true);
           await wait();
         }
-        return ok(res, req, id, (resumed ? "still waiting on the phone approval" : "Google sign-in did not finish in the time window") + " (now on " + page.url() + "). Approve the prompt on your phone, then say \"check google login\".", true);
+        return ok(res, req, id, "Google sign-in did not finish in the time window; the browser is on " + page.url() + ". Read the page (read_page) to see what Google is asking, then call google_login again (pass code if a code was requested) - it resumes from wherever the page is.", true);
       }
       if (name === "click") {
         const s = globalThis.__sess;
