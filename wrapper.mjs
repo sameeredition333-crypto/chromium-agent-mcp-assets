@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.4.2 (google_login: verified password fill with native value-set fallback + re-click when already filled; core v9.4 hardened identity retained). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.4.3 (google_login: verified password fill + loop breadcrumbs in the timeout message; core v9.4 hardened identity retained). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -23,7 +23,7 @@ const CORE_SHA = "e3f47b586783903dbc255c22f2ae8412d2a09223c46cfbbf68154180f82a2b
 const CORE_BASE = "https://raw.githubusercontent.com/sameeredition333-crypto/chromium-agent-mcp-assets/main/core.c";
 const CORE_PARTS = 6;
 const STATE_API = "https://api.github.com/repos/sameeredition333-crypto/chromium-agent-mcp-state/contents/profiles";
-const CACHE_BUST = "11";
+const CACHE_BUST = "12";
 
 let core = null, loadErr = null;
 async function loadCore() {
@@ -272,6 +272,9 @@ export default async (req, res) => {
           if (!s || !s.page) return ok(res, req, id, "could not open a browser page for the Google sign-in; call open_url first, then google_login", true);
         }
         const page = s.page;
+        const t0 = Date.now();
+        s.__crumbs = [];
+        const crumb = (t) => { try { s.__crumbs.push(((Date.now() - t0) / 1000 | 0) + "s " + t); if (s.__crumbs.length > 80) s.__crumbs.shift(); } catch (e) {} };
         const em = String((args && args.email) || process.env.GOOGLE_EMAIL || "").trim();
         const pw = String((args && args.password) || process.env.GOOGLE_PASSWORD || "").trim();
         if (!em) return ok(res, req, id, "no Google account known for this key: pass email as an argument (and password), or store GOOGLE_EMAIL and GOOGLE_PASSWORD in the Vercel project env for the owner's account.", true);
@@ -296,6 +299,7 @@ export default async (req, res) => {
           const u = page.url();
           const body = await readBody();
           const low = body.toLowerCase();
+          crumb("u=" + String(u).replace(/^https:\/\/accounts\.google\.com/, "").slice(0, 70));
           if (SIGNED_IN(u)) return finish();
           if (!FLOW(u)) return finish("(left the sign-in flow to " + u + ")");
           if (/browser or app may not be secure|this browser or app isn/i.test(low))
@@ -321,11 +325,12 @@ export default async (req, res) => {
               }
               if (String(now).trim() === em) {
                 try { await page.click("#identifierNext"); } catch (e) { try { await eIn.press("Enter"); } catch (e2) {} }
-              }
+              } else { crumb("ID fill mismatch len=" + String(now).length); }
               await wait(); continue;
             }
           }
           if (/choose an account|use another account/i.test(low)) {
+            crumb("PICKER branch");
             const rows = await page.$$('[data-identifier], div[role="link"], div[role="option"]').catch(() => []);
             let picked = false;
             for (const r of rows) {
@@ -345,6 +350,7 @@ export default async (req, res) => {
             if (pIn) {
               if (!pw) return ok(res, req, id, "NEED_PASSWORD: Google is at the password step for " + em + " but no password is available (none was passed and none is stored for this key). Call google_login again with password to finish.", true);
               const pcur = await pIn.evaluate((el) => el.value).catch(() => "");
+              crumb("PWD pcurLen=" + String(pcur).length + " pwLen=" + pw.length);
               const nowTs = Date.now();
               if (String(pcur) !== pw) {
                 try { await pIn.evaluate((el) => { el.focus(); }); } catch (e) {}
@@ -365,7 +371,7 @@ export default async (req, res) => {
                   await sleep(400);
                 }
                 const v2 = await pIn.evaluate((el) => el.value).catch(() => "");
-                s.__pwdDiag = "pwd field chars after fill: " + String(v2).length + " (stored pw chars: " + pw.length + (String(v2) === pw ? ", values match" : ", MISMATCH") + ")";
+                crumb("PWD fill=" + (String(v2) === pw ? "OK" : "MISMATCH len=" + String(v2).length));
                 if (String(v2) === pw) {
                   s.__pwdClick = nowTs;
                   try { await page.click("#passwordNext"); } catch (e) { try { await pIn.press("Enter"); } catch (e2) {} }
@@ -398,7 +404,7 @@ export default async (req, res) => {
           await wait();
         }
         let fld = ""; try { fld = await page.evaluate(() => { const i = document.querySelector('#identifierId, input[type="email"], input[name="identifier"]'); return i ? i.value : ""; }); } catch (e) {}
-        return ok(res, req, id, "Google sign-in did not finish in the time window; the browser is on " + page.url() + ". Read the page (read_page) to see what Google is asking, then call google_login again (pass code if a code was requested) - it resumes from wherever the page is. (email field now reads: " + fld + (s && s.__pwdDiag ? "; " + s.__pwdDiag : "") + ")", true);
+        return ok(res, req, id, "[v9.4.2] Google sign-in did not finish in the time window; the browser is on " + page.url() + ". Read the page (read_page) to see what Google is asking, then call google_login again (pass code if a code was requested) - it resumes from wherever the page is. (email field now reads: " + fld + ") | loop: " + (s.__crumbs || []).slice(-14).join(" | "), true);
       }
       if (name === "click") {
         const s = globalThis.__sess;
