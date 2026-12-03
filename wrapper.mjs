@@ -308,10 +308,12 @@ export default async (req, res) => {
             if (eIn) {
               const cur = await eIn.evaluate((el) => el.value).catch(() => "");
               if (String(cur).trim() !== em) {
-                try { await eIn.click({ clickCount: 3 }); } catch (e) {}
+                try { await eIn.evaluate((el) => { el.focus(); if (el.select) el.select(); }); } catch (e) {}
+                try { await page.keyboard.down("Control"); await page.keyboard.press("a"); await page.keyboard.up("Control"); await page.keyboard.press("Backspace"); } catch (e) {}
                 await eIn.type(em, { delay: 40 });
               }
-              if (!/enter an email|find your google account|valid email/i.test(low)) {
+              const now = await eIn.evaluate((el) => el.value).catch(() => "");
+              if (String(now).trim() === em) {
                 try { await page.click("#identifierNext"); } catch (e) { try { await eIn.press("Enter"); } catch (e2) {} }
               }
               await wait(); continue;
@@ -336,7 +338,8 @@ export default async (req, res) => {
             const pIn = await page.$('input[type="password"]');
             if (pIn) {
               if (!pw) return ok(res, req, id, "NEED_PASSWORD: Google is at the password step for " + em + " but no password is available (none was passed and none is stored for this key). Call google_login again with password to finish.", true);
-              try { await pIn.click({ clickCount: 3 }); } catch (e) {}
+              try { await pIn.evaluate((el) => { el.focus(); }); } catch (e) {}
+              try { await page.keyboard.down("Control"); await page.keyboard.press("a"); await page.keyboard.up("Control"); await page.keyboard.press("Backspace"); } catch (e) {}
               await pIn.type(pw, { delay: 40 });
               try { await page.click("#passwordNext"); } catch (e) { try { await pIn.press("Enter"); } catch (e2) {} }
               await wait(); continue;
