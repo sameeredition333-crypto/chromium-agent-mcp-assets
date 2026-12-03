@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.4 (core v9.4: hardened browser identity for sign-in walls - real-Chrome UA + UA-CH brands/platform, plugin, WebGL, platform overrides; google_login warms up google.com cookies before the sign-in page; v9.3.6 email fill retained). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.4.1 (google_login: 120s window, password fill only when the field does not already hold the value; core v9.4 hardened identity retained). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -290,7 +290,7 @@ export default async (req, res) => {
           try { await page.goto("https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fmyaccount.google.com%2F&hl=en&flowName=GlifWebSignIn&flowEntry=ServiceLogin", { waitUntil: "domcontentloaded", timeout: 25000 }); } catch (e) {}
           await sleep(2500);
         }
-        const deadline = Date.now() + 44000;
+        const deadline = Date.now() + 120000;
         const wait = () => { const left = deadline - Date.now(); return left > 3000 ? sleep(3000) : sleep(Math.max(500, left)); };
         while (Date.now() < deadline) {
           const u = page.url();
@@ -344,10 +344,13 @@ export default async (req, res) => {
             const pIn = await page.$('input[type="password"]');
             if (pIn) {
               if (!pw) return ok(res, req, id, "NEED_PASSWORD: Google is at the password step for " + em + " but no password is available (none was passed and none is stored for this key). Call google_login again with password to finish.", true);
-              try { await pIn.evaluate((el) => { el.focus(); }); } catch (e) {}
-              try { await page.keyboard.down("Control"); await page.keyboard.press("a"); await page.keyboard.up("Control"); await page.keyboard.press("Backspace"); } catch (e) {}
-              await pIn.type(pw, { delay: 5 });
-              try { await page.click("#passwordNext"); } catch (e) { try { await pIn.press("Enter"); } catch (e2) {} }
+              const pcur = await pIn.evaluate((el) => el.value).catch(() => "");
+              if (String(pcur) !== pw) {
+                try { await pIn.evaluate((el) => { el.focus(); }); } catch (e) {}
+                try { await page.keyboard.down("Control"); await page.keyboard.press("a"); await page.keyboard.up("Control"); await page.keyboard.press("Backspace"); } catch (e) {}
+                await pIn.type(pw, { delay: 5 });
+                try { await page.click("#passwordNext"); } catch (e) { try { await pIn.press("Enter"); } catch (e2) {} }
+              }
               await wait(); continue;
             }
           }
