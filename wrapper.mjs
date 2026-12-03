@@ -264,7 +264,7 @@ export default async (req, res) => {
       if (name === "google_login") {
         let s = globalThis.__sess;
         if (!s || !s.page) {
-          const fake = { body: JSON.stringify({ jsonrpc: "2.0", id: 999001, method: "tools/call", params: { name: "open_url", arguments: { url: "https://mail.google.com" } } }), headers: {} };
+          const fake = { body: JSON.stringify({ jsonrpc: "2.0", id: 999001, method: "tools/call", params: { name: "open_url", arguments: { url: "https://mail.google.com" } } }), method: "POST", headers: Object.assign({}, req.headers) };
           const relF = capture(res);
           try { await core(fake, res); } catch (e) {}
           relF();
@@ -449,7 +449,7 @@ export default async (req, res) => {
       const bodyAll = parseCaptured(chunksAll);
       const txtAll = resultText(bodyAll);
       if (typeof txtAll === "string" && /browser session was reset/.test(txtAll) && globalThis.__lastUrl) {
-        const fake = { body: JSON.stringify({ jsonrpc: "2.0", id: 999000, method: "tools/call", params: { name: "open_url", arguments: { url: globalThis.__lastUrl } } }), headers: {} };
+        const fake = { body: JSON.stringify({ jsonrpc: "2.0", id: 999000, method: "tools/call", params: { name: "open_url", arguments: { url: globalThis.__lastUrl } } }), method: "POST", headers: Object.assign({}, req.headers) };
         const relFake = capture(res);
         try { await core(fake, res); } catch (e) {}
         relFake();
