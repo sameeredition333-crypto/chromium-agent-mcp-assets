@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.4.4 (google_login: wall auto-retry - Try again click + fresh flow reload up to 4x per call; verified password fill + loop breadcrumbs retained). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.4.5 (google_login: session verified on Gmail before saving profiles; open_url lands on the requested url after cookie restore). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -23,7 +23,7 @@ const CORE_SHA = "e3f47b586783903dbc255c22f2ae8412d2a09223c46cfbbf68154180f82a2b
 const CORE_BASE = "https://raw.githubusercontent.com/sameeredition333-crypto/chromium-agent-mcp-assets/main/core.c";
 const CORE_PARTS = 6;
 const STATE_API = "https://api.github.com/repos/sameeredition333-crypto/chromium-agent-mcp-state/contents/profiles";
-const CACHE_BUST = "13";
+const CACHE_BUST = "14";
 
 let core = null, loadErr = null;
 async function loadCore() {
@@ -236,7 +236,7 @@ export default async (req, res) => {
             if (p && p.cookies && p.cookies.length && s && s.page) {
               const cnt = await applyCookies(s.page, p.cookies);
               if (cnt) {
-                try { await s.page.reload({ waitUntil: "domcontentloaded", timeout: 30000 }); } catch (e) {}
+                try { await s.page.goto(args.url, { waitUntil: "domcontentloaded", timeout: 30000 }); } catch (e) { try { await s.page.reload({ waitUntil: "domcontentloaded", timeout: 30000 }); } catch (e2) {} }
                 await sleep(400);
                 body.result.content[0].text = txt + ` | saved login restored (${cnt} cookies from "${args.profile || "default"}")`;
               }
@@ -282,9 +282,17 @@ export default async (req, res) => {
         const FLOW = (u) => /accounts\.google\.com\/(v3\/signin|signin\/v2|ServiceLogin)/.test(u || "");
         const SIGNED_IN = (u) => { try { return /(^|\.)(mail|myaccount|calendar|drive|docs)\.google\.com$/.test(new URL(u || "").host); } catch (e) { return false; } };
         const finish = async (extra) => {
+          let gmailNote = "";
+          try {
+            await page.goto("https://mail.google.com/mail/u/0/", { waitUntil: "domcontentloaded", timeout: 30000 });
+            await sleep(5000);
+            const gu = page.url();
+            if (/accounts\.google\.com/.test(gu)) gmailNote = " Note: opening Gmail bounced back to the sign-in page, so this browser's session may need a fresh google_login next time.";
+            else gmailNote = " Verified: Gmail opens signed in at " + gu.slice(0, 60) + ".";
+          } catch (e) {}
           try { await globalThis.__profSave("google"); } catch (e) {}
           try { await globalThis.__profSave("default"); } catch (e) {}
-          return ok(res, req, id, "logged in to Google as " + em + " (now on " + page.url() + "). Gmail, Drive, Meet and Calendar all use this account in this browser now, and every Sign-in-with-Google button on any website uses it. Saved as profiles \"google\" and \"default\" so future sessions open logged in." + (extra ? " " + extra : ""));
+          return ok(res, req, id, "logged in to Google as " + em + " (now on " + page.url() + ")." + gmailNote + " Gmail, Drive, Meet and Calendar all use this account in this browser now, and every Sign-in-with-Google button on any website uses it. Saved as profiles \"google\" and \"default\" so future sessions open logged in." + (extra ? " " + extra : ""));
         };
         const startUrl = page.url();
         if (SIGNED_IN(startUrl)) return finish("(the browser was already signed in)");
