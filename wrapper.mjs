@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.4.6 (profiles save the FULL browser cookie jar via CDP so Google logins persist; pwd silent-loop breaker reloads a stuck challenge once). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.4.7 (google_login starts as a returning device: restores the saved default profile cookies before the sign-in flow). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -23,7 +23,7 @@ const CORE_SHA = "e3f47b586783903dbc255c22f2ae8412d2a09223c46cfbbf68154180f82a2b
 const CORE_BASE = "https://raw.githubusercontent.com/sameeredition333-crypto/chromium-agent-mcp-assets/main/core.c";
 const CORE_PARTS = 6;
 const STATE_API = "https://api.github.com/repos/sameeredition333-crypto/chromium-agent-mcp-state/contents/profiles";
-const CACHE_BUST = "15";
+const CACHE_BUST = "16";
 
 let core = null, loadErr = null;
 async function loadCore() {
@@ -306,7 +306,14 @@ export default async (req, res) => {
         const startUrl = page.url();
         if (SIGNED_IN(startUrl)) return finish("(the browser was already signed in)");
         if (!FLOW(startUrl)) {
-          try { await page.goto("https://www.google.com/?hl=en", { waitUntil: "domcontentloaded", timeout: 20000 }); await sleep(1800); } catch (e) {}
+          try {
+            const p0 = globalThis.__profLoad ? await globalThis.__profLoad("default") : null;
+            if (p0 && p0.cookies && p0.cookies.length) {
+              const c0 = await applyCookies(page, p0.cookies);
+              if (c0) crumb("returning-device: restored " + c0 + " saved cookies");
+            }
+          } catch (e) {}
+          try { await page.goto("https://www.google.com/?hl=en", { waitUntil: "domcontentloaded", timeout: 20000 }); await sleep(3000); } catch (e) {}
           try { await page.goto("https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fmyaccount.google.com%2F&hl=en&flowName=GlifWebSignIn&flowEntry=ServiceLogin", { waitUntil: "domcontentloaded", timeout: 25000 }); } catch (e) {}
           await sleep(2500);
         }
