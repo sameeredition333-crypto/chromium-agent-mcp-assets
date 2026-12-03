@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.3. LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.3.6 (email fill: verified-value typing delay 5 + native value-set fallback, fixes mangled identifier input; password/code typing delay 5). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -304,15 +304,20 @@ export default async (req, res) => {
           if (/couldn.?t find your google account/i.test(low))
             return ok(res, req, id, "Google could not find the account " + em + ". Check the email address and call google_login again with the right one.", true);
           if (/v3\/signin\/identifier/.test(u) || /ServiceLogin/.test(u)) {
-            const eIn = await page.$('input[type="email"]');
+            const eIn = await page.$('#identifierId, input[type="email"], input[name="identifier"]');
             if (eIn) {
               const cur = await eIn.evaluate((el) => el.value).catch(() => "");
               if (String(cur).trim() !== em) {
+                try { await eIn.evaluate((el) => { el.focus(); const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set; set.call(el, ""); el.dispatchEvent(new Event("input", { bubbles: true })); }); } catch (e) {}
                 try { await eIn.evaluate((el) => { el.focus(); if (el.select) el.select(); }); } catch (e) {}
                 try { await page.keyboard.down("Control"); await page.keyboard.press("a"); await page.keyboard.up("Control"); await page.keyboard.press("Backspace"); } catch (e) {}
-                await eIn.type(em, { delay: 40 });
+                await eIn.type(em, { delay: 5 });
               }
-              const now = await eIn.evaluate((el) => el.value).catch(() => "");
+              let now = await eIn.evaluate((el) => el.value).catch(() => "");
+              if (String(now).trim() !== em) {
+                try { await eIn.evaluate((el, v) => { el.focus(); const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set; set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); }, em); } catch (e) {}
+                now = await eIn.evaluate((el) => el.value).catch(() => "");
+              }
               if (String(now).trim() === em) {
                 try { await page.click("#identifierNext"); } catch (e) { try { await eIn.press("Enter"); } catch (e2) {} }
               }
@@ -340,7 +345,7 @@ export default async (req, res) => {
               if (!pw) return ok(res, req, id, "NEED_PASSWORD: Google is at the password step for " + em + " but no password is available (none was passed and none is stored for this key). Call google_login again with password to finish.", true);
               try { await pIn.evaluate((el) => { el.focus(); }); } catch (e) {}
               try { await page.keyboard.down("Control"); await page.keyboard.press("a"); await page.keyboard.up("Control"); await page.keyboard.press("Backspace"); } catch (e) {}
-              await pIn.type(pw, { delay: 40 });
+              await pIn.type(pw, { delay: 5 });
               try { await page.click("#passwordNext"); } catch (e) { try { await pIn.press("Enter"); } catch (e2) {} }
               await wait(); continue;
             }
@@ -348,7 +353,7 @@ export default async (req, res) => {
           if (args && args.code) {
             const cIn = await page.$('input[type="tel"], input[id="idvPin"], input[name="idvPin"]');
             if (cIn) {
-              await cIn.type(String(args.code), { delay: 40 });
+              await cIn.type(String(args.code), { delay: 5 });
               try { await page.click("#idvPreregisteredPhoneNext"); } catch (e) { try { await cIn.press("Enter"); } catch (e2) {} }
               await wait(); continue;
             }
@@ -363,7 +368,8 @@ export default async (req, res) => {
             return ok(res, req, id, "NEED_CODE: Google wants a verification code: " + body.replace(/\s+/g, " ").slice(0, 240) + " Call google_login again with code set to the 6-digit code.", true);
           await wait();
         }
-        return ok(res, req, id, "Google sign-in did not finish in the time window; the browser is on " + page.url() + ". Read the page (read_page) to see what Google is asking, then call google_login again (pass code if a code was requested) - it resumes from wherever the page is.", true);
+        let fld = ""; try { fld = await page.evaluate(() => { const i = document.querySelector('#identifierId, input[type="email"], input[name="identifier"]'); return i ? i.value : ""; }); } catch (e) {}
+        return ok(res, req, id, "Google sign-in did not finish in the time window; the browser is on " + page.url() + ". Read the page (read_page) to see what Google is asking, then call google_login again (pass code if a code was requested) - it resumes from wherever the page is. (email field now reads: " + fld + ")", true);
       }
       if (name === "click") {
         const s = globalThis.__sess;
