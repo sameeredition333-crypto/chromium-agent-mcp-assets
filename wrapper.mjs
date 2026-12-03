@@ -265,7 +265,9 @@ export default async (req, res) => {
         let s = globalThis.__sess;
         if (!s || !s.page) {
           const fake = { body: JSON.stringify({ jsonrpc: "2.0", id: 999001, method: "tools/call", params: { name: "open_url", arguments: { url: "https://mail.google.com" } } }), headers: {} };
+          const relF = capture(res);
           try { await core(fake, res); } catch (e) {}
+          relF();
           s = globalThis.__sess;
           if (!s || !s.page) return ok(res, req, id, "could not open a browser page for the Google sign-in; call open_url first, then google_login", true);
         }
