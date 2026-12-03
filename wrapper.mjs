@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.4.3 (google_login: verified password fill + loop breadcrumbs in the timeout message; core v9.4 hardened identity retained). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.4.4 (google_login: wall auto-retry - Try again click + fresh flow reload up to 4x per call; verified password fill + loop breadcrumbs retained). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -23,7 +23,7 @@ const CORE_SHA = "e3f47b586783903dbc255c22f2ae8412d2a09223c46cfbbf68154180f82a2b
 const CORE_BASE = "https://raw.githubusercontent.com/sameeredition333-crypto/chromium-agent-mcp-assets/main/core.c";
 const CORE_PARTS = 6;
 const STATE_API = "https://api.github.com/repos/sameeredition333-crypto/chromium-agent-mcp-state/contents/profiles";
-const CACHE_BUST = "12";
+const CACHE_BUST = "13";
 
 let core = null, loadErr = null;
 async function loadCore() {
@@ -302,13 +302,34 @@ export default async (req, res) => {
           crumb("u=" + String(u).replace(/^https:\/\/accounts\.google\.com/, "").slice(0, 70));
           if (SIGNED_IN(u)) return finish();
           if (!FLOW(u)) return finish("(left the sign-in flow to " + u + ")");
-          if (/browser or app may not be secure|this browser or app isn/i.test(low))
-            return ok(res, req, id, "Google blocked this automated browser at sign-in: " + body.replace(/\s+/g, " ").slice(0, 180) + " This is Google's automation wall, not a wrong password; try again later or sign this browser in by hand once and call save_session.", true);
+          if (/browser or app may not be secure|this browser or app isn/i.test(low)) {
+            const wallTries = s.__wallTries || 0;
+            if (wallTries < 4) {
+              s.__wallTries = wallTries + 1;
+              crumb("WALL try#" + (wallTries + 1));
+              let clicked = false;
+              try {
+                clicked = await page.evaluate(() => {
+                  const els = Array.from(document.querySelectorAll("a, button, div[role=\'button\'], span"));
+                  const el = els.find((e) => /try again/i.test(e.innerText || "") && e.offsetParent !== null);
+                  if (el) { el.click(); return true; }
+                  return false;
+                });
+              } catch (e) {}
+              if (!clicked) {
+                try { await page.goto("https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fmyaccount.google.com%2F&hl=en&flowName=GlifWebSignIn&flowEntry=ServiceLogin", { waitUntil: "domcontentloaded", timeout: 25000 }); } catch (e) {}
+              }
+              await sleep(3000);
+              continue;
+            }
+            return ok(res, req, id, "Google blocked this automated browser at sign-in (wall hit " + wallTries + " times, Try again clicked and flow reloaded each time): " + body.replace(/\s+/g, " ").slice(0, 160) + " This is Google's automation wall, not a wrong password; try again later or sign this browser in by hand once and call save_session.", true);
+          }
           if (/wrong password|that password/i.test(low) && /try again/i.test(low))
             return ok(res, req, id, "Google rejected the password for " + em + ". Call google_login again with the correct password as the password argument (never paste it in chat).", true);
           if (/couldn.?t find your google account/i.test(low))
             return ok(res, req, id, "Google could not find the account " + em + ". Check the email address and call google_login again with the right one.", true);
           if (/v3\/signin\/identifier/.test(u) || /ServiceLogin/.test(u)) {
+            if (s.__wallTries) { s.__wallTries = 0; crumb("wall cleared, back on identifier"); }
             const eIn = await page.$('#identifierId, input[type="email"], input[name="identifier"]');
             if (eIn) {
               const cur = await eIn.evaluate((el) => el.value).catch(() => "");
