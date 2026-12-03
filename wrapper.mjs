@@ -273,7 +273,7 @@ export default async (req, res) => {
         }
         const page = s.page;
         const em = String((args && args.email) || process.env.GOOGLE_EMAIL || "").trim();
-        const pw = String((args && args.password) || process.env.GOOGLE_PASSWORD || "");
+        const pw = String((args && args.password) || process.env.GOOGLE_PASSWORD || "").trim();
         if (!em) return ok(res, req, id, "no Google account known for this key: pass email as an argument (and password), or store GOOGLE_EMAIL and GOOGLE_PASSWORD in the Vercel project env for the owner's account.", true);
         const readBody = async () => { try { return await page.evaluate(() => document.body.innerText.slice(0, 3000)); } catch (e) { return ""; } };
         const FLOW = (u) => /accounts\.google\.com\/(v3\/signin|signin\/v2|ServiceLogin)/.test(u || "");
