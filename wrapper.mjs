@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.4.5 (google_login: session verified on Gmail before saving profiles; open_url lands on the requested url after cookie restore). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.4.6 (profiles save the FULL browser cookie jar via CDP so Google logins persist; pwd silent-loop breaker reloads a stuck challenge once). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -23,7 +23,7 @@ const CORE_SHA = "e3f47b586783903dbc255c22f2ae8412d2a09223c46cfbbf68154180f82a2b
 const CORE_BASE = "https://raw.githubusercontent.com/sameeredition333-crypto/chromium-agent-mcp-assets/main/core.c";
 const CORE_PARTS = 6;
 const STATE_API = "https://api.github.com/repos/sameeredition333-crypto/chromium-agent-mcp-state/contents/profiles";
-const CACHE_BUST = "14";
+const CACHE_BUST = "15";
 
 let core = null, loadErr = null;
 async function loadCore() {
@@ -93,6 +93,15 @@ async function applyCookies(page, cookies) {
   let n = 0;
   for (const ck of cookies || []) { try { await page.setCookie(ck); n++; } catch (e) {} }
   return n;
+}
+async function saveAllCdp(page, name) {
+  try {
+    const cdp = await page.context().newCDPSession(page);
+    const r = await cdp.send("Network.getAllCookies");
+    const cookies = r.cookies || [];
+    try { await cdp.detach(); } catch (e) {}
+    return await globalThis.__profSave(name, { url: page.url(), cookies });
+  } catch (e) { return await globalThis.__profSave(name); }
 }
 
 const NEW_TOOLS = [
@@ -218,7 +227,7 @@ export default async (req, res) => {
       if (name === "close_browser") {
         try {
           const s = globalThis.__sess;
-          if (s && s.page && globalThis.__profSave) await globalThis.__profSave(args.name || "default");
+          if (s && s.page && globalThis.__profSave) await saveAllCdp(s.page, args.name || "default");
         } catch (e) {}
         return core(req, res);
       }
@@ -290,8 +299,8 @@ export default async (req, res) => {
             if (/accounts\.google\.com/.test(gu)) gmailNote = " Note: opening Gmail bounced back to the sign-in page, so this browser's session may need a fresh google_login next time.";
             else gmailNote = " Verified: Gmail opens signed in at " + gu.slice(0, 60) + ".";
           } catch (e) {}
-          try { await globalThis.__profSave("google"); } catch (e) {}
-          try { await globalThis.__profSave("default"); } catch (e) {}
+          try { await saveAllCdp(page, "google"); } catch (e) {}
+          try { await saveAllCdp(page, "default"); } catch (e) {}
           return ok(res, req, id, "logged in to Google as " + em + " (now on " + page.url() + ")." + gmailNote + " Gmail, Drive, Meet and Calendar all use this account in this browser now, and every Sign-in-with-Google button on any website uses it. Saved as profiles \"google\" and \"default\" so future sessions open logged in." + (extra ? " " + extra : ""));
         };
         const startUrl = page.url();
@@ -338,6 +347,7 @@ export default async (req, res) => {
             return ok(res, req, id, "Google could not find the account " + em + ". Check the email address and call google_login again with the right one.", true);
           if (/v3\/signin\/identifier/.test(u) || /ServiceLogin/.test(u)) {
             if (s.__wallTries) { s.__wallTries = 0; crumb("wall cleared, back on identifier"); }
+            s.__pwdSince = 0; s.__pwdReloaded = false;
             const eIn = await page.$('#identifierId, input[type="email"], input[name="identifier"]');
             if (eIn) {
               const cur = await eIn.evaluate((el) => el.value).catch(() => "");
@@ -375,6 +385,15 @@ export default async (req, res) => {
             await wait(); continue;
           }
           if (/v3\/signin\/pwd/.test(u) || (await page.$('input[type="password"]').catch(() => null))) {
+            if (!s.__pwdSince || Date.now() - s.__pwdSince > 120000) s.__pwdSince = Date.now();
+            if (Date.now() - s.__pwdSince > 25000 && !s.__pwdReloaded) {
+              s.__pwdReloaded = true;
+              crumb("PWD reload breaker");
+              try { await page.reload({ waitUntil: "domcontentloaded", timeout: 25000 }); } catch (e) {}
+              s.__pwdSince = Date.now();
+              await sleep(2000);
+              continue;
+            }
             const pIn = await page.$('input[type="password"]');
             if (pIn) {
               if (!pw) return ok(res, req, id, "NEED_PASSWORD: Google is at the password step for " + em + " but no password is available (none was passed and none is stored for this key). Call google_login again with password to finish.", true);
