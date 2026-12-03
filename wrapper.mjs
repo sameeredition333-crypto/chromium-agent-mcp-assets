@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.4.7 (google_login starts as a returning device: restores the saved default profile cookies before the sign-in flow). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.4.8 (multi-user Google access via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -23,7 +23,7 @@ const CORE_SHA = "e3f47b586783903dbc255c22f2ae8412d2a09223c46cfbbf68154180f82a2b
 const CORE_BASE = "https://raw.githubusercontent.com/sameeredition333-crypto/chromium-agent-mcp-assets/main/core.c";
 const CORE_PARTS = 6;
 const STATE_API = "https://api.github.com/repos/sameeredition333-crypto/chromium-agent-mcp-state/contents/profiles";
-const CACHE_BUST = "16";
+const CACHE_BUST = "17";
 
 let core = null, loadErr = null;
 async function loadCore() {
@@ -94,6 +94,7 @@ async function applyCookies(page, cookies) {
   for (const ck of cookies || []) { try { await page.setCookie(ck); n++; } catch (e) {} }
   return n;
 }
+const OAUTH_SCOPES = ["https://mail.google.com/", "https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/calendar", "openid", "email", "profile"].join(" ");
 async function saveAllCdp(page, name) {
   try {
     const cdp = await page.context().newCDPSession(page);
@@ -124,6 +125,21 @@ const NEW_TOOLS = [
     name: "google_login",
     description: "Log the browser into a Google account so Gmail, Drive, Meet, Calendar and every Sign-in-with-Google button on any site use it. Each caller passes its OWN email and password as arguments (sessions are stored separately per key), or omits them to use the owner's account from the Vercel env. It fills the steps itself: email, account picker, password, phone approval (returns the number to tap Yes + that number on the phone; call again after approving) and SMS-code steps (call again with code). If no password is known it stops at the password step and says so. Never paste the password in chat.",
     inputSchema: { type: "object", properties: { email: { type: "string" }, password: { type: "string" }, code: { type: "string" } } }
+  },
+  {
+    name: "google_oauth_start",
+    description: "Start connecting a Google account the official way: returns an approval link the user opens in their OWN browser (no automation wall, works for any user). After they approve, call google_oauth_finish with the code from the address bar. Grants Gmail, Drive and Calendar.",
+    inputSchema: { type: "object", properties: {} }
+  },
+  {
+    name: "google_oauth_finish",
+    description: "Finish the OAuth connection: pass the code=... value Google showed after the user approved. Stores that account's tokens encrypted under this caller's key.",
+    inputSchema: { type: "object", properties: { code: { type: "string" } }, required: ["code"] }
+  },
+  {
+    name: "google_api",
+    description: "Call any Google API with the connected account's token (auto-refreshes): path like /gmail/v1/users/me/messages/send (POST), /drive/v3/files, /calendar/v3/users/me/events; optional body (JSON) and method.",
+    inputSchema: { type: "object", properties: { path: { type: "string" }, method: { type: "string" }, body: { type: "object" } } }
   }
 ];
 
@@ -197,6 +213,49 @@ export default async (req, res) => {
       await loadCore();
       if (!core) return ok(res, req, id, "server failed to load its core: " + (loadErr || "unknown"), true);
 
+      if (name === "google_oauth_start") {
+        const cfg = { id: process.env.GOOGLE_OAUTH_CLIENT_ID || "", secret: process.env.GOOGLE_OAUTH_CLIENT_SECRET || "" };
+        if (!cfg.id) return ok(res, req, id, "OAuth is not set up yet: add GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET to the Vercel project env (Google Cloud Console, APIs & Services, Credentials, Create credentials, OAuth client ID, type Desktop app). Then call google_oauth_start again.", true);
+        const { randomBytes } = await import("node:crypto");
+        const state = randomBytes(8).toString("hex");
+        const url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=" + encodeURIComponent(cfg.id) + "&redirect_uri=" + encodeURIComponent("http://localhost") + "&response_type=code&scope=" + encodeURIComponent(OAUTH_SCOPES) + "&access_type=offline&prompt=consent&include_granted_scopes=true&state=" + state;
+        globalThis.__oauthState = state;
+        return ok(res, req, id, "Open this link in YOUR OWN browser (phone or laptop, signed into the Google account to connect), tap Allow, and when the page fails to load at localhost, copy the code=... value from the address bar (or the whole URL) and hand it back. Then call google_oauth_finish with that code. Each user approves with their own Google account once; tokens are stored separately under each user's own key.\n\n" + url);
+      }
+      if (name === "google_oauth_finish") {
+        const cfg = { id: process.env.GOOGLE_OAUTH_CLIENT_ID || "", secret: process.env.GOOGLE_OAUTH_CLIENT_SECRET || "" };
+        if (!cfg.id || !cfg.secret) return ok(res, req, id, "OAuth is not set up yet: add GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET to the Vercel project env first.", true);
+        let code = String(args.code || "").trim();
+        const m = code.match(/code=([^&\s]+)/);
+        if (m) { try { code = decodeURIComponent(m[1]); } catch (e) { code = m[1]; } }
+        if (!code) return ok(res, req, id, "Pass the code Google showed after you tapped Allow (the code=... value from the localhost URL).", true);
+        const r = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ code: code, client_id: cfg.id, client_secret: cfg.secret, redirect_uri: "http://localhost", grant_type: "authorization_code" }) });
+        const t = await r.json().catch(() => ({}));
+        if (!r.ok || !t.access_token) return ok(res, req, id, "Google rejected the code (" + (t.error || r.status) + (t.error_description ? ": " + t.error_description : "") + "). Codes are single-use and expire in minutes: run google_oauth_start again and approve fresh.", true);
+        let email = "";
+        try { email = (JSON.parse(Buffer.from(String(t.id_token).split(".")[1], "base64").toString()) || {}).email || ""; } catch (e) {}
+        const store = { url: "oauth:" + (email || ""), cookies: Object.entries({ refresh_token: t.refresh_token || "", access_token: t.access_token, expiry: String(Date.now() + (t.expires_in || 3600) * 1000), email: email, scope: t.scope || OAUTH_SCOPES }).map(([k, v]) => ({ name: k, value: String(v), domain: "oauth" })) };
+        const s1 = await globalThis.__profSave("google-oauth", store);
+        return ok(res, req, id, "Google connected" + (email ? " as " + email : "") + " (Gmail, Drive and Calendar authorized). Tokens stored encrypted" + (s1 ? "." : " locally only (the GitHub save failed).") + " The AI now reaches this account through google_api; token refresh happens automatically.");
+      }
+      if (name === "google_api") {
+        const tok = await (async () => { const p = await globalThis.__profLoad("google-oauth"); if (!p) return null; const o = {}; for (const c of p.cookies || []) o[c.name] = c.value; return o; })();
+        if (!tok || !tok.refresh_token) return ok(res, req, id, "No Google account is connected for this key yet: call google_oauth_start, approve in your own browser, then google_oauth_finish with the code.", true);
+        const cfg = { id: process.env.GOOGLE_OAUTH_CLIENT_ID || "", secret: process.env.GOOGLE_OAUTH_CLIENT_SECRET || "" };
+        let at = tok.access_token;
+        if (!at || Date.now() > Number(tok.expiry || 0) - 60000) {
+          const rr = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: cfg.id, client_secret: cfg.secret, refresh_token: tok.refresh_token, grant_type: "refresh_token" }) });
+          const nt = await rr.json().catch(() => ({}));
+          if (!rr.ok || !nt.access_token) return ok(res, req, id, "Could not refresh the Google token (" + (nt.error || rr.status) + "). Reconnect with google_oauth_start.", true);
+          at = nt.access_token;
+          await globalThis.__profSave("google-oauth", { url: "oauth:" + (tok.email || ""), cookies: Object.entries({ refresh_token: tok.refresh_token, access_token: at, expiry: String(Date.now() + (nt.expires_in || 3600) * 1000), email: tok.email || "", scope: tok.scope || OAUTH_SCOPES }).map(([k, v]) => ({ name: k, value: String(v), domain: "oauth" })) });
+        }
+        const gpath = String(args.path || "/gmail/v1/users/me/profile").replace(/^https:\/\/(www\.)?googleapis\.com/, "");
+        const gm = String(args.method || "GET").toUpperCase();
+        const gr = await fetch("https://www.googleapis.com" + gpath, { method: gm, headers: { authorization: "Bearer " + at, "content-type": "application/json" }, body: args.body ? JSON.stringify(args.body) : undefined });
+        const gt = await gr.text();
+        return ok(res, req, id, "HTTP " + gr.status + " " + gpath + ": " + gt.slice(0, 3000));
+      }
       if (name === "save_session") {
         const prof = args.name || "default";
         const saved = globalThis.__profSave ? await globalThis.__profSave(prof) : false;
