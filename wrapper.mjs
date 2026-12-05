@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.5.3.3 (site-scoped auto-saves + google/site overlay restore) (site_login + auth_state + CDP restore + jar debug + login-jar overwrite guard on close/typed saves) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.5.3.4 (site-scoped auto-saves + google/site overlay restore) (site_login + auth_state + CDP restore + jar debug + login-jar overwrite guard on close/typed saves) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -523,7 +523,10 @@ export default async (req, res) => {
           try { const cdpX = await sX.page.context().newCDPSession(sX.page); const rX = await cdpX.send("Network.getAllCookies"); ckX = rX.cookies || []; try { await cdpX.detach(); } catch (e) {} } catch (e) {}
           if (!hasGoogleSession(ckX)) return ok(res, req, id, "refused to save profile \"google\": the current jar has no Google session cookies (the google profile holds the shared Google login; save under another name)", true);
         }
-        const saved = globalThis.__profSave ? await globalThis.__profSave(prof) : false;
+        let saved = false;
+        const sS = globalThis.__sess;
+        if (sS && sS.page && globalThis.__profSave) { try { saved = await saveAllCdp(sS.page, prof); } catch (e) {} }
+        if (!saved) saved = globalThis.__profSave ? await globalThis.__profSave(prof) : false;
         const suffix = process.env.GITHUB_TOKEN
           ? "Stored encrypted in the private state repo, so it is permanent."
           : "Stored on this server instance only; add GITHUB_TOKEN to the Vercel project env to make saves permanent across restarts.";
@@ -561,7 +564,7 @@ export default async (req, res) => {
           const body = parseCaptured(chunks);
           const txt = resultText(body);
           if (typeof txt === "string" && txt.startsWith("closed")) {
-            body.result.content[0].text = txt + (closeSaveNote ? " | " + closeSaveNote : "") + " (v9.5.3.3)";
+            body.result.content[0].text = txt + (closeSaveNote ? " | " + closeSaveNote : "") + " (v9.5.3.4)";
           }
           return oe(JSON.stringify(body));
         } catch (e) { return core(req, res); }
