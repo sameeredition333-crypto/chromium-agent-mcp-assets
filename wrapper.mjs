@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.5.2 (site_login + auth_state + CDP restore + jar debug + login-jar overwrite guard on close/typed saves) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.5.3 (site_login + auth_state + CDP restore + jar debug + login-jar overwrite guard on close/typed saves) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -317,11 +317,24 @@ const OAUTH_SCOPES = ["https://mail.google.com/", "https://www.googleapis.com/au
 function hasGoogleSession(cookies) {
   return (cookies || []).some(c => c && c.name && /(^|__)1?PSIDTS?$|(^|__)3?PSIDTS?$|^SID$|^HSID$|^SSID$|^APISID$|^SAPISID$|__Secure-[13]P(A)?SID/.test(String(c.name)) && /(^|\.)google\.com$|(^|\.)accounts\.google\.com$|(^|\.)mail\.google\.com$/i.test(String(c.domain || "")));
 }
+function siteDomain(u) { try { const h = new URL(String(u)).hostname.toLowerCase(); const p = h.split(".").filter(Boolean); return p.slice(-2).join("."); } catch (e) { return ""; } }
+function isGoogleHost(u) { try { const h = new URL(String(u)).hostname.toLowerCase(); return /(^|\.)google\.com$|(^|\.)youtube\.com$/.test(h); } catch (e) { return false; } }
+function domainCookies(cookies, dom) { const d = String(dom || "").toLowerCase(); if (!d) return []; return (cookies || []).filter(c => { const cd = String(c.domain || "").toLowerCase().replace(/^\./, ""); return cd === d || cd.endsWith("." + d); }); }
 async function saveAllCdp(page, name) {
   try {
     const cdp = await page.context().newCDPSession(page);
     const r = await cdp.send("Network.getAllCookies");
     const cookies = r.cookies || [];
+    try {
+      const nm = String(name || "default");
+      if (nm === "default" || !nm) {
+        const dom = siteDomain(page.url());
+        if (dom) {
+          const scopedCk = domainCookies(cookies, dom);
+          if (scopedCk.length) await globalThis.__profSave("site:" + dom, { url: page.url(), cookies: scopedCk });
+        }
+      }
+    } catch (e) {}
     try { await cdp.detach(); } catch (e) {}
     try {
       const prev = globalThis.__profLoad ? await globalThis.__profLoad(name) : null;
@@ -549,6 +562,30 @@ export default async (req, res) => {
               }
             } else if (s && s.page) {
               try { await s.page.waitForFunction(() => document.readyState === "complete", { timeout: 4000 }); } catch (e) {}
+            }
+          } catch (e) {}
+          try {
+            const s2 = globalThis.__sess;
+            const dom2 = siteDomain(args.url);
+            const ov = [];
+            if (s2 && s2.page) {
+              if (dom2) {
+                try {
+                  const sp = globalThis.__profLoad ? await globalThis.__profLoad("site:" + dom2) : null;
+                  if (sp && sp.cookies && sp.cookies.length) { const c2 = await applyCookies(s2.page, sp.cookies); if (c2) ov.push("site:" + dom2 + " (" + c2 + ")"); }
+                } catch (e) {}
+              }
+              if (isGoogleHost(args.url)) {
+                try {
+                  const gp = globalThis.__profLoad ? await globalThis.__profLoad("google") : null;
+                  if (gp && gp.cookies && hasGoogleSession(gp.cookies)) { const c3 = await applyCookies(s2.page, gp.cookies); if (c3) ov.push("google login (" + c3 + ")"); }
+                } catch (e) {}
+              }
+              if (ov.length) {
+                try { await s2.page.goto(args.url, { waitUntil: "domcontentloaded", timeout: 30000 }); } catch (e) { try { await s2.page.reload({ waitUntil: "domcontentloaded", timeout: 30000 }); } catch (e2) {} }
+                await sleep(400);
+                try { body.result.content[0].text = (body.result.content[0].text || "") + " | overlay restored: " + ov.join(", "); } catch (e) {}
+              }
             }
           } catch (e) {}
         }
