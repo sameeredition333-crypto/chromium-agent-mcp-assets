@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.5.1 (site_login + auth_state + CDP cookie restore v2 + jar debug) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.5.2 (site_login + auth_state + CDP restore + jar debug + login-jar overwrite guard on close/typed saves) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -314,12 +314,21 @@ function finishSiteLogin(page, r, profName) {
 }
 
 const OAUTH_SCOPES = ["https://mail.google.com/", "https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/calendar", "https://www.googleapis.com/auth/contacts", "https://www.googleapis.com/auth/tasks", "https://www.googleapis.com/auth/gmail.settings", "https://www.googleapis.com/auth/documents", "https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/cloud-platform", "openid", "email", "profile"].join(" ");
+function hasGoogleSession(cookies) {
+  return (cookies || []).some(c => c && c.name && /(^|__)1?PSIDTS?$|(^|__)3?PSIDTS?$|^SID$|^HSID$|^SSID$|^APISID$|^SAPISID$|__Secure-[13]P(A)?SID/.test(String(c.name)) && /(^|\.)google\.com$|(^|\.)accounts\.google\.com$|(^|\.)mail\.google\.com$/i.test(String(c.domain || "")));
+}
 async function saveAllCdp(page, name) {
   try {
     const cdp = await page.context().newCDPSession(page);
     const r = await cdp.send("Network.getAllCookies");
     const cookies = r.cookies || [];
     try { await cdp.detach(); } catch (e) {}
+    try {
+      const prev = globalThis.__profLoad ? await globalThis.__profLoad(name) : null;
+      if (prev && prev.cookies && hasGoogleSession(prev.cookies) && !hasGoogleSession(cookies)) {
+        return "auto-save skipped for \"" + name + "\": current jar has no Google session cookies, refusing to overwrite the saved login";
+      }
+    } catch (e) {}
     return await globalThis.__profSave(name, { url: page.url(), cookies });
   } catch (e) { return await globalThis.__profSave(name); }
 }
@@ -553,7 +562,7 @@ export default async (req, res) => {
         const txt = resultText(body);
         if (typeof txt === "string" && txt.startsWith("typed")) {
           try {
-            if (globalThis.__profSave) await globalThis.__profSave("default");
+            if (globalThis.__sess && globalThis.__sess.page) await saveAllCdp(globalThis.__sess.page, "default");
             body.result.content[0].text = txt + " | session saved";
           } catch (e) {}
         }
