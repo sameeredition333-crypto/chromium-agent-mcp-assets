@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.4.12 (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.5.0 (site_login + auth_state website auth module, CDP cookie restore) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -91,9 +91,218 @@ function resultText(body) {
 }
 async function applyCookies(page, cookies) {
   let n = 0;
-  for (const ck of cookies || []) { try { await page.setCookie(ck); n++; } catch (e) {} }
+  let cdp = null;
+  try { cdp = await page.context().newCDPSession(page); } catch (e) { cdp = null; }
+  for (const ck of cookies || []) {
+    try {
+      const c = { name: ck.name, value: String(ck.value), path: ck.path || "/" };
+      if (ck.domain) c.domain = ck.domain; else if (ck.url) c.url = ck.url; else continue;
+      if (typeof ck.expires === "number" && ck.expires > 0) c.expires = ck.expires;
+      if (ck.httpOnly) c.httpOnly = true;
+      if (ck.secure) c.secure = true;
+      if (ck.sameSite === "Strict" || ck.sameSite === "Lax" || ck.sameSite === "None") c.sameSite = ck.sameSite;
+      if (ck.priority === "Low" || ck.priority === "Medium" || ck.priority === "High") c.priority = ck.priority;
+      if (cdp) { await cdp.send("Network.setCookies", { cookies: [c] }); n++; }
+      else { await page.setCookie(c); n++; }
+    } catch (e) {}
+  }
+  try { if (cdp) await cdp.detach(); } catch (e) {}
   return n;
 }
+function isGoogleDom(d) { return /\.(google|googleapis|gstatic|googleusercontent|youtube|ytimg|googlevideo|googlemail)\.com$/i.test(String(d || "")); }
+async function loadMergedProfiles(profName) {
+  let pg = null, gg = null;
+  try { pg = globalThis.__profLoad ? await globalThis.__profLoad(profName) : null; } catch (e) {}
+  try { gg = globalThis.__profLoad ? await globalThis.__profLoad("google") : null; } catch (e) {}
+  const map = new Map();
+  const key = (c) => String(c.name || "") + "|" + String(c.domain || "") + "|" + String(c.path || "/");
+  for (const c of (pg && pg.cookies) || []) map.set(key(c), c);
+  if (gg && gg.cookies) for (const c of gg.cookies) if (isGoogleDom(c.domain)) map.set(key(c), c);
+  return Array.from(map.values());
+}
+async function scanAuth(page) {
+  const out = { url: "", state: "NOT_LOGGED_IN", google_btn: false, email_pw_form: false, captcha: false, chooser: false, consent: false, twofa: false, expired: false, logged_in: false, error: "", perms: "", number: null, accounts: [] };
+  try { out.url = page.url(); } catch (e) { return out; }
+  const grab = async (fr) => {
+    try {
+      return await fr.evaluate(() => {
+        const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 2 && r.height > 2 && getComputedStyle(el).visibility !== "hidden" && getComputedStyle(el).display !== "none"; };
+        const t = (document.body && document.body.innerText || "").slice(0, 2200);
+        const all = Array.from(document.querySelectorAll("a,button,div[role=button],[role=button],input[type=submit]"));
+        const gb = all.find((e) => vis(e) && /continue with google|sign in with google|sign up with google|log ?in with google/i.test(e.innerText || ""))
+          || all.find((e) => vis(e) && /^(a|button|div|input)$/i.test(e.tagName) && /google/i.test((e.getAttribute("aria-label") || "") + " " + e.className + " " + e.id) && String(e.innerText || "").trim().length < 30 && /sign|log|continue/i.test((e.innerText || "") + " " + (e.getAttribute("aria-label") || "")));
+        const email = Array.from(document.querySelectorAll('input[type=email],input[name=email],input[name=identifier],input[name=username],input[id*=email i]')).find(vis) || null;
+        const pww = Array.from(document.querySelectorAll('input[type=password]')).find(vis) || null;
+        const cap = !!document.querySelector('iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare"],.h-captcha,.g-recaptcha,[class*="captcha" i]') || /verify you are human|prove you.?re human|are you a robot/i.test(t);
+        const lgo = all.some((e) => vis(e) && /^(log ?out|sign out|logout)\.?$/i.test(String(e.innerText || "").trim()));
+        let avatar = "";
+        const av = document.querySelector('img[alt*="@"],img[class*="avatar" i],[class*="user-avatar" i]');
+        if (av) avatar = (av.getAttribute("alt") || av.src || "").slice(0, 60);
+        return { t, gb: !!gb, hasEmail: !!email, hasPw: !!pww, cap, lgo, avatar };
+      });
+    } catch (e) { return null; }
+  };
+  const main = await grab(page);
+  let gb = main && main.gb, hasEmail = main && main.hasEmail, hasPw = main && main.hasPw, cap = main && main.cap, lgo = main && main.lgo, avatar = main && main.avatar;
+  let text = main ? main.t : "";
+  for (const fr of page.frames()) {
+    if (fr === page.mainFrame()) continue;
+    const r = await grab(fr);
+    if (r) { gb = gb || r.gb; hasEmail = hasEmail || r.hasEmail; hasPw = hasPw || r.hasPw; cap = cap || r.cap; lgo = lgo || r.lgo; text += "\n[iframe] " + r.t; }
+  }
+  out.google_btn = !!gb; out.email_pw_form = !!(hasEmail && hasPw); out.captcha = !!cap; out.logged_in = !!lgo || (!!avatar && !/sign in|log ?in/i.test(text.slice(0, 300)));
+  const low = text.toLowerCase();
+  out.expired = /session (has )?expired|please (sign|log) ?in again|your session timed out/i.test(low);
+  if (/accounts\.google\.com/.test(out.url)) {
+    if (/o\/oauth2|signin\/oauth|signin\/continue/.test(out.url) && /wants to access your google account|will be able to|make sure you trust|allow .* to/i.test(low)) {
+      out.consent = true;
+      const m = low.match(/wants? to access your google account[\s\S]{0,600}/);
+      out.perms = m ? m[0].replace(/\s+/g, " ").slice(0, 420) : low.replace(/\s+/g, " ").slice(0, 300);
+    }
+    if (!out.consent && /choose an account|use another account|to continue to/i.test(low)) out.chooser = true;
+    if (/2-step verification|check your (google )?(account|phone)|give your device a quick check|verify it.?s you|did you just try|google sent a notification|confirm (that )?it.?s you|enter the code|get a verification code|tap the number|select the number/i.test(low)) {
+      out.twofa = true;
+      if (/tap the number|select the number|number shown|enter the number/i.test(low)) { const nums = low.match(/\b\d{1,3}\b/g) || []; out.number = nums.length ? nums[nums.length - 1] : null; }
+    }
+    if (/couldn.?t sign you in|something went wrong|couldn.?t find your google account|wrong password\.? try again/i.test(low)) out.error = text.replace(/\s+/g, " ").slice(0, 180);
+    if (out.chooser) {
+      try { out.accounts = await page.evaluate(() => Array.from(document.querySelectorAll('[data-identifier],div[role="link"],div[role="option"],[role="listitem"]')).map((e) => ((e.getAttribute && e.getAttribute("data-identifier")) || e.innerText || "").trim().slice(0, 70)).filter((t) => /@/.test(t)).slice(0, 6)); } catch (e) {}
+    }
+  }
+  if (out.consent) out.state = "OAUTH_CONSENT_REQUIRED";
+  else if (out.twofa) out.state = out.number ? "USER_APPROVAL_PENDING" : "USER_VERIFICATION_REQUIRED";
+  else if (out.captcha) out.state = "CAPTCHA_REQUIRED";
+  else if (out.error) out.state = "AUTHENTICATION_FAILED";
+  else if (out.chooser) out.state = "GOOGLE_ACCOUNT_SELECTION";
+  else if (/accounts\.google\.com\/(v3\/signin|o\/oauth2|signin\/)/.test(out.url) && (hasPw || hasEmail)) out.state = "AUTHENTICATION_IN_PROGRESS";
+  else if (out.logged_in) out.state = "AUTHENTICATED";
+  else if (out.expired) out.state = "SESSION_EXPIRED";
+  else if (out.google_btn) out.state = "GOOGLE_LOGIN_DETECTED";
+  return out;
+}
+const authLine = (sc, extra) => "AUTH_STATE=" + sc.state + " | url=" + String(sc.url || "").slice(0, 90) + (sc.logged_in ? " | logged_in (logout control visible)" : "") + (sc.google_btn ? " | Google sign-in button present" : "") + (sc.email_pw_form ? " | email+password form present" : "") + (sc.captcha ? " | CAPTCHA on page" : "") + (sc.chooser ? " | account chooser" : "") + (sc.consent ? " | OAuth consent screen" : "") + (sc.twofa ? " | 2-step verification" : "") + (sc.number ? " | number to match: " + sc.number : "") + (sc.expired ? " | session expired text" : "") + (sc.error ? " | error: " + sc.error : "") + (extra ? " | " + extra : "");
+async function findClickSso(page) {
+  for (const fr of page.frames()) {
+    try {
+      const c = await fr.evaluate(() => {
+        const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 2 && r.height > 2; };
+        const all = Array.from(document.querySelectorAll("a,button,div[role=button],[role=button],input[type=submit]"));
+        const el = all.find((e) => vis(e) && /continue with google|sign in with google|sign up with google|log ?in with google/i.test(e.innerText || ""))
+          || all.find((e) => vis(e) && /^(a|button|div|input)$/i.test(e.tagName) && /google/i.test((e.getAttribute("aria-label") || "") + " " + e.className + " " + e.id) && String(e.innerText || "").trim().length < 30 && /sign|log|continue/i.test((e.innerText || "") + " " + (e.getAttribute("aria-label") || "")));
+        if (el) { el.click(); return true; }
+        return false;
+      });
+      if (c) return true;
+    } catch (e) {}
+  }
+  return false;
+}
+async function pickAccount(pg, em) {
+  try {
+    const rows = await pg.$$('[data-identifier], div[role="link"], div[role="option"], [role="listitem"]');
+    for (const r of rows) {
+      const t = await r.evaluate((el) => ((el.getAttribute && el.getAttribute("data-identifier")) || el.innerText || "")).catch(() => "");
+      if (em && String(t).toLowerCase().includes(String(em).toLowerCase())) { try { await r.click(); return true; } catch (e) {} }
+    }
+  } catch (e) {}
+  return false;
+}
+async function clickConsent(pg) {
+  try {
+    const c = await pg.evaluate(() => {
+      const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 2 && r.height > 2; };
+      const ids = ["#submit_approve_access", "#submit_deny_access"];
+      const byId = document.querySelector("#submit_approve_access");
+      if (byId && vis(byId)) { byId.click(); return true; }
+      const all = Array.from(document.querySelectorAll("button,div[role=button],[role=button],span"));
+      const el = all.find((e) => vis(e) && /^(allow|i agree|continue|next|ok|accept)$/i.test(String(e.innerText || "").trim()));
+      if (el) { el.click(); return true; }
+      return false;
+    });
+    return !!c;
+  } catch (e) { return false; }
+}
+async function driveGoogleFlow(page, em, pw, approve, deadline, s, popRef) {
+  let popup = (popRef && popRef.page) || null, onT = null;
+  try { if (s && s.browser) { onT = async (t) => { try { if (!popup && t && t.type && t.type() === "page") { const p = await t.page(); if (p && !p.isClosed() && /accounts\.google\.com/.test(p.url() || "")) popup = p; } } catch (e) {} }; s.browser.on("targetcreated", onT); } } catch (e) {}
+  try {
+    while (Date.now() < deadline) {
+      const active = popup && !popup.isClosed() ? popup : page;
+      let u = ""; try { u = active.url(); } catch (e) {}
+      if (popup && popup.isClosed()) { await sleep(2000); return { kind: "BACK_ON_SITE", url: page.url() }; }
+      if (!/accounts\.google\.com/.test(u)) {
+        if (active === page) return { kind: "BACK_ON_SITE", url: u };
+        await sleep(2500); continue;
+      }
+      const sc = await scanAuth(active);
+      if (sc.error) return { kind: "AUTHENTICATION_FAILED", note: sc.error, url: u };
+      if (sc.captcha) return { kind: "CAPTCHA_REQUIRED", url: u };
+      if (sc.consent) {
+        if (approve) { const c = await clickConsent(active); if (c) { await sleep(2500); continue; } return { kind: "OAUTH_CONSENT_REQUIRED", perms: sc.perms, url: u, note: "Allow button not found" }; }
+        return { kind: "OAUTH_CONSENT_REQUIRED", perms: sc.perms, url: u };
+      }
+      if (sc.twofa) return { kind: sc.number ? "USER_APPROVAL_PENDING" : "USER_VERIFICATION_REQUIRED", number: sc.number, url: u, note: "waiting for YOUR approval on your device; this tool never approves for you" };
+      if (sc.chooser) {
+        const picked = await pickAccount(active, em);
+        if (picked) { await sleep(2000); continue; }
+        return { kind: "GOOGLE_ACCOUNT_SELECTION", accounts: sc.accounts, url: u, note: em ? "authorized account " + em + " not listed; do not pick another without explicit approval" : "no authorized account email known" };
+      }
+      const pwIn = await active.$('input[type="password"]').catch(() => null);
+      if (pwIn) {
+        if (!pw) return { kind: "NEED_PASSWORD", url: u, note: "Google asks for the account password; none was passed and none is stored for this key" };
+        const v1 = await pwIn.evaluate((el) => el.value).catch(() => "");
+        if (String(v1) !== pw) {
+          try { await pwIn.evaluate((el, v) => { el.focus(); const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value"); if (d && d.set) d.set.call(el, v); else el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); }, pw); } catch (e) {}
+          await sleep(400);
+          const v2 = await pwIn.evaluate((el) => el.value).catch(() => "");
+          if (String(v2) !== pw) { try { await pwIn.type(pw, { delay: 5 }); } catch (e) {} }
+        }
+        let nexted = false;
+        try { await active.click("#passwordNext"); nexted = true; } catch (e) {}
+        if (!nexted) { try { await pwIn.press("Enter"); nexted = true; } catch (e) {} }
+        await sleep(3000); continue;
+      }
+      const eIn = await active.$('#identifierId, input[type="email"]').catch(() => null);
+      if (eIn && em) {
+        const cur = await eIn.evaluate((el) => el.value).catch(() => "");
+        if (String(cur).trim() !== em) {
+          try { await eIn.evaluate((el, v) => { el.focus(); const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value"); if (d && d.set) d.set.call(el, v); else el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); }, em); } catch (e) {}
+          const v2 = await eIn.evaluate((el) => el.value).catch(() => "");
+          if (String(v2).trim() !== em) { try { await eIn.type(em, { delay: 5 }); } catch (e) {} }
+        }
+        let nx = false;
+        try { await active.click("#identifierNext"); nx = true; } catch (e) {}
+        if (!nx) { try { await eIn.press("Enter"); nx = true; } catch (e) {} }
+        await sleep(3000); continue;
+      }
+      await sleep(3000);
+    }
+    const active = popup && !popup.isClosed() ? popup : page;
+    let u = ""; try { u = active.url(); } catch (e) {}
+    return { kind: "AUTHENTICATION_IN_PROGRESS", url: u, note: "time window reached while waiting; call again to resume (timeout is never treated as success)" };
+  } finally { try { if (s && s.browser && onT) s.browser.removeListener("targetcreated", onT); } catch (e) {} }
+}
+function finishSiteLogin(page, r, profName) {
+  const NOTES = {
+    NEED_PASSWORD: "NEED_PASSWORD: Google is at the password step but no password is available for this key (pass it as the password argument, or store GOOGLE_PASSWORD in the env; never paste it in chat)",
+    USER_VERIFICATION_REQUIRED: "waiting for YOU to approve on your device: open the Google notification and tap Yes; this module never approves for you. When done, call site_login with action=continue",
+    USER_APPROVAL_PENDING: "number match: tap Yes on your phone, then tap the same number on your phone that is shown on the sign-in screen (also reported here). When done, call site_login with action=continue",
+    OAUTH_CONSENT_REQUIRED: "Google consent screen reached: review the requested permissions below. To accept them, re-call site_login with action=continue and approve=true; to stop, do nothing or re-call with approve=false",
+    AUTHENTICATION_FAILED: "Google reported an error; details below",
+    CAPTCHA_REQUIRED: "Google showed a captcha; this module never solves captchas",
+    GOOGLE_ACCOUNT_SELECTION: "account chooser: only your explicitly authorized account may be selected",
+    AUTHENTICATION_IN_PROGRESS: "still in progress; call site_login with action=continue to resume (a timeout is never treated as success)"
+  };
+  let base = "";
+  if (r.kind === "BACK_ON_SITE") {
+    base = "AUTH_STATE=RESOLVING | back from Google on " + String(r.url || "").slice(0, 80);
+  } else {
+    base = "AUTH_STATE=" + (r.kind === "NEED_PASSWORD" ? "AUTHENTICATION_IN_PROGRESS" : r.kind) + " | url=" + String(r.url || "").slice(0, 80);
+  }
+  const extra = (NOTES[r.kind] || "") + (r.perms ? " | permissions requested: " + r.perms : "") + (r.number ? " | number to match: " + r.number : "") + (r.accounts && r.accounts.length ? " | accounts on screen: " + r.accounts.join(" ; ") : "") + (r.note ? " | " + r.note : "");
+  return base + (extra ? " | " + extra : "");
+}
+
 const OAUTH_SCOPES = ["https://mail.google.com/", "https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/calendar", "https://www.googleapis.com/auth/contacts", "https://www.googleapis.com/auth/tasks", "https://www.googleapis.com/auth/gmail.settings", "https://www.googleapis.com/auth/documents", "https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/cloud-platform", "openid", "email", "profile"].join(" ");
 async function saveAllCdp(page, name) {
   try {
@@ -140,7 +349,17 @@ const NEW_TOOLS = [
     name: "google_api",
     description: "Call any Google API with the connected account's token (auto-refreshes): path like /gmail/v1/users/me/messages/send (POST), /drive/v3/files, /calendar/v3/users/me/events; optional body (JSON) and method.",
     inputSchema: { type: "object", properties: { path: { type: "string" }, method: { type: "string" }, body: { type: "object" } } }
-  }
+  },
+  {
+    name: "site_login",
+    description: "Smart website login with a full auth state machine. Open the site (or pass url), then call with action=login: it detects the login options (Continue-with-Google button, email+password form, captcha, expired session, already-signed-in), drives the official Google SSO flow (clicks the Google button, picks YOUR authorized account, fills the password from env/args, waits while YOU approve the phone prompt - it never auto-approves or fabricates), and pauses at Google's OAuth consent screen listing the requested permissions until you re-call with approve=true. Actions: login | status | continue (after you approve, optionally approve=true) | logout. Returns AUTH_STATE plus evidence and the next step. Never returns cookies or secrets.",
+    inputSchema: { type: "object", properties: { url: { type: "string" }, action: { type: "string", enum: ["login", "status", "continue", "logout"] }, approve: { type: "boolean" }, email: { type: "string" }, password: { type: "string" }, profile: { type: "string" }, wait_seconds: { type: "number" } } }
+  },
+  {
+    name: "auth_state",
+    description: "Read-only check of where authentication stands on the current page: one of NOT_LOGGED_IN, GOOGLE_LOGIN_DETECTED, GOOGLE_ACCOUNT_SELECTION, AUTHENTICATION_IN_PROGRESS, USER_VERIFICATION_REQUIRED, USER_APPROVAL_PENDING, OAUTH_CONSENT_REQUIRED, AUTHENTICATED, AUTHENTICATION_FAILED, SESSION_EXPIRED, CAPTCHA_REQUIRED, with the evidence it saw.",
+    inputSchema: { type: "object", properties: {} }
+  },
 ];
 
 async function listProfiles() {
@@ -300,7 +519,7 @@ export default async (req, res) => {
         if (typeof txt === "string" && txt.startsWith("opened")) {
           try { globalThis.__lastUrl = args.url || globalThis.__lastUrl; } catch (e) {}
           try {
-            const p = globalThis.__profLoad ? await globalThis.__profLoad(args.profile || "default") : null;
+            const p = { cookies: await loadMergedProfiles(args.profile || "default") };
             const s = globalThis.__sess;
             if (p && p.cookies && p.cookies.length && s && s.page) {
               const cnt = await applyCookies(s.page, p.cookies);
@@ -329,6 +548,123 @@ export default async (req, res) => {
           } catch (e) {}
         }
         return oe(JSON.stringify(body));
+      }
+      if (name === "auth_state") {
+        const s0 = globalThis.__sess;
+        if (!s0 || !s0.page) return ok(res, req, id, "no browser page open; call open_url first, then auth_state", true);
+        const sc = await scanAuth(s0.page);
+        return ok(res, req, id, authLine(sc));
+      }
+      if (name === "site_login") {
+        const act = String((args && args.action) || "login").toLowerCase();
+        const em = String((args && args.email) || process.env.GOOGLE_EMAIL || "").trim();
+        const pw = String((args && args.password) || process.env.GOOGLE_PASSWORD || "");
+        const profName = String((args && args.profile) || "default");
+        const waitSec = Math.min(Math.max(Number(args && args.wait_seconds) || 100, 20), 240);
+        const s0 = globalThis.__sess;
+        if (!s0 || !s0.page) {
+          const u0 = String((args && args.url) || "https://www.google.com/?hl=en");
+          const fake = { body: JSON.stringify({ jsonrpc: "2.0", id: 999002, method: "tools/call", params: { name: "open_url", arguments: { url: u0, profile: args && args.profile ? String(args.profile) : undefined } } }), method: "POST", headers: Object.assign({}, req.headers) };
+          const relS = capture(res);
+          try { await core(fake, res); } catch (e) {}
+          relS();
+        }
+        const st = globalThis.__sess;
+        if (!st || !st.page) return ok(res, req, id, "could not open a browser page; call open_url first, then site_login", true);
+        const page = st.page;
+        if (args && args.url) { try { await page.goto(String(args.url), { waitUntil: "domcontentloaded", timeout: 30000 }); await sleep(1500); } catch (e) {} }
+        if (act === "status" || act === "check") {
+          const sc = await scanAuth(page);
+          return ok(res, req, id, authLine(sc));
+        }
+        if (act === "logout") {
+          let c = false;
+          for (const fr of page.frames()) {
+            try {
+              c = await fr.evaluate(() => {
+                const vis = (el) => { const b = el.getBoundingClientRect(); return b.width > 2 && b.height > 2; };
+                const all = Array.from(document.querySelectorAll("a,button,div[role=button],[role=button]"));
+                const el = all.find((e) => vis(e) && /^(log ?out|sign out|logout)\.?$/i.test(String(e.innerText || "").trim()))
+                  || all.find((e) => vis(e) && /log ?out|sign ?out/i.test(e.getAttribute("href") || ""));
+                if (el) { el.click(); return true; }
+                return false;
+              });
+              if (c) break;
+            } catch (e) {}
+          }
+          await sleep(2500);
+          const sc = await scanAuth(page);
+          return ok(res, req, id, (c ? "clicked a logout control; " : "no logout control found; ") + authLine(sc));
+        }
+        if (act === "continue" || act === "resume") {
+          const u = page.url();
+          if (!/accounts\.google\.com/.test(u)) {
+            const r = { kind: "BACK_ON_SITE", url: u };
+            return ok(res, req, id, await finishSiteLogin(page, r, profName));
+          }
+          const r = await driveGoogleFlow(page, em, pw, !!(args && args.approve), Date.now() + waitSec * 1000, st);
+          return ok(res, req, id, await finishSiteLogin(page, r, profName));
+        }
+        const start = await scanAuth(page);
+        if (start.state === "AUTHENTICATED") return ok(res, req, id, authLine(start, "already signed in; no login needed"));
+        if (/accounts\.google\.com/.test(start.url)) {
+          const r = await driveGoogleFlow(page, em, pw, !!(args && args.approve), Date.now() + waitSec * 1000, st);
+          return ok(res, req, id, await finishSiteLogin(page, r, profName));
+        }
+        if (start.state === "CAPTCHA_REQUIRED") return ok(res, req, id, authLine(start, "this module never solves captchas; a person can clear it by hand in the browser"), true);
+        if (start.google_btn) {
+          const popRef = { page: null };
+          const onT0 = async (t) => { try { if (!popRef.page && t && t.type && t.type() === "page") { const p = await t.page(); if (p && /accounts\.google\.com/.test(p.url() || "")) popRef.page = p; } } catch (e) {} };
+          try { st.browser.on("targetcreated", onT0); } catch (e) {}
+          let clicked = false, onGoogle = false;
+          try { clicked = await findClickSso(page); } catch (e) {}
+          if (clicked) {
+            const t0 = Date.now();
+            while (Date.now() - t0 < 15000) {
+              await sleep(1500);
+              if (/accounts\.google\.com/.test(page.url())) { onGoogle = true; break; }
+              if (popRef.page && !popRef.page.isClosed()) { onGoogle = true; break; }
+              try { const all = await st.browser.pages(); const gp = (all || []).find((p) => !p.isClosed() && /accounts\.google\.com/.test(p.url() || "")); if (gp) { popRef.page = gp; onGoogle = true; break; } } catch (e) {}
+            }
+          }
+          try { st.browser.removeListener("targetcreated", onT0); } catch (e) {}
+          if (!clicked) return ok(res, req, id, authLine(start, "saw a Google sign-in button but could not click it"), true);
+          if (!onGoogle) return ok(res, req, id, authLine(start, "clicked the Google button but no Google page opened (the popup may have been blocked); try again or check read_page"));
+          const r = await driveGoogleFlow(page, em, pw, !!(args && args.approve), Date.now() + waitSec * 1000, st, popRef);
+          return ok(res, req, id, await finishSiteLogin(page, r, profName));
+        }
+        if (start.email_pw_form) {
+          if (!args || !args.password) {
+            return ok(res, req, id, authLine(start, "email+password form and no Google option detected. Pass this site's password as the password argument (with email) to fill it, or sign in by hand once and call save_session"), true);
+          }
+          try {
+            await page.evaluate((eml, pwl) => {
+              const vis = (el) => { const b = el.getBoundingClientRect(); return b.width > 2 && b.height > 2; };
+              const set = (el, v) => { el.focus(); const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value"); if (d && d.set) d.set.call(el, v); else el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); };
+              const em = Array.from(document.querySelectorAll('input[type=email],input[name=email],input[name=identifier],input[name=username],input[id*=email i]')).find(vis);
+              const pw2 = Array.from(document.querySelectorAll('input[type=password]')).find(vis);
+              if (em && eml) set(em, eml);
+              if (pw2) set(pw2, pwl);
+              return !!(pw2);
+            }, em || String((args && args.email) || ""), String(args.password));
+          } catch (e) {}
+          try {
+            await page.evaluate(() => {
+              const vis = (el) => { const b = el.getBoundingClientRect(); return b.width > 2 && b.height > 2; };
+              const all = Array.from(document.querySelectorAll('button[type=submit],input[type=submit],button,div[role=button]'));
+              const el = all.find((e) => vis(e) && /^(log ?in|sign in|continue|next|submit)$/i.test(String(e.innerText || e.value || "").trim()));
+              if (el) { el.click(); return true; }
+              const f = document.querySelector("form");
+              if (f) { try { f.submit(); return true; } catch (e) {} }
+              return false;
+            });
+          } catch (e) {}
+          await sleep(4000);
+          const sc2 = await scanAuth(page);
+          if (sc2.state === "AUTHENTICATED") { try { await saveAllCdp(page, profName); } catch (e) {} return ok(res, req, id, authLine(sc2, "filled and submitted the site's login form; session saved as profile \"" + profName + "\"")); }
+          return ok(res, req, id, authLine(sc2, "filled and submitted the site's login form; verify the result (wrong password shows an error on the page)"));
+        }
+        return ok(res, req, id, authLine(start, "no recognized login option on this page; run read_page to see what is here"), true);
       }
       if (name === "google_login") {
         let s = globalThis.__sess;
