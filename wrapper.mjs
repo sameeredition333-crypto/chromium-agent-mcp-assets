@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.5.3 (site-scoped auto-saves + google/site overlay restore) (site_login + auth_state + CDP restore + jar debug + login-jar overwrite guard on close/typed saves) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.5.3.3 (site-scoped auto-saves + google/site overlay restore) (site_login + auth_state + CDP restore + jar debug + login-jar overwrite guard on close/typed saves) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -321,6 +321,7 @@ function siteDomain(u) { try { const h = new URL(String(u)).hostname.toLowerCase
 function isGoogleHost(u) { try { const h = new URL(String(u)).hostname.toLowerCase(); return /(^|\.)google\.com$|(^|\.)youtube\.com$/.test(h); } catch (e) { return false; } }
 function domainCookies(cookies, dom) { const d = String(dom || "").toLowerCase(); if (!d) return []; return (cookies || []).filter(c => { const cd = String(c.domain || "").toLowerCase().replace(/^\./, ""); return cd === d || cd.endsWith("." + d); }); }
 async function saveAllCdp(page, name) {
+  let siteSaved = "";
   try {
     const cdp = await page.context().newCDPSession(page);
     const r = await cdp.send("Network.getAllCookies");
@@ -331,7 +332,7 @@ async function saveAllCdp(page, name) {
         const dom = siteDomain(page.url());
         if (dom) {
           const scopedCk = domainCookies(cookies, dom);
-          if (scopedCk.length) await globalThis.__profSave("site:" + dom, { url: page.url(), cookies: scopedCk });
+          if (scopedCk.length) { const sr = await globalThis.__profSave("site:" + dom, { url: page.url(), cookies: scopedCk }); if (sr) siteSaved = "site:" + dom; }
         }
       }
     } catch (e) {}
@@ -346,7 +347,9 @@ async function saveAllCdp(page, name) {
         return "auto-save skipped for \"" + nm2 + "\": current jar has no Google session cookies, refusing to overwrite the saved login";
       }
     } catch (e) {}
-    return await globalThis.__profSave(name, { url: page.url(), cookies });
+    const main = await globalThis.__profSave(name, { url: page.url(), cookies });
+    if (siteSaved) return "saved " + siteSaved + (main ? " and " + String(name || "default") : " (main save failed)");
+    return main;
   } catch (e) { return await globalThis.__profSave(name); }
 }
 
@@ -546,11 +549,22 @@ export default async (req, res) => {
         return ok(res, req, id, `restored "${prof}": ${cnt} cookies applied, now on ${s.page.url()} | jar: ${jarNames(p.cookies)}`);
       }
       if (name === "close_browser") {
+        let closeSaveNote = "";
         try {
           const s = globalThis.__sess;
-          if (s && s.page && globalThis.__profSave) await saveAllCdp(s.page, args.name || "default");
+          if (s && s.page && globalThis.__profSave) { const sv = await saveAllCdp(s.page, args.name || "default"); if (sv) closeSaveNote = String(sv); }
         } catch (e) {}
-        return core(req, res);
+        const rel = capture(res);
+        await core(req, res);
+        try {
+          const { oe, chunks } = rel();
+          const body = parseCaptured(chunks);
+          const txt = resultText(body);
+          if (typeof txt === "string" && txt.startsWith("closed")) {
+            body.result.content[0].text = txt + (closeSaveNote ? " | " + closeSaveNote : "") + " (v9.5.3.3)";
+          }
+          return oe(JSON.stringify(body));
+        } catch (e) { return core(req, res); }
       }
       if (name === "open_url") {
         const rel = capture(res);
