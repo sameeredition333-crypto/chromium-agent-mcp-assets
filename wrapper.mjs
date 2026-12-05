@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.5.0 (site_login + auth_state website auth module, CDP cookie restore) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.5.1 (site_login + auth_state + CDP cookie restore v2 + jar debug) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -90,24 +90,34 @@ function resultText(body) {
   return body && body.result && body.result.content && body.result.content[0] && body.result.content[0].text;
 }
 async function applyCookies(page, cookies) {
-  let n = 0;
-  let cdp = null;
+  const list = (cookies || []).filter(c => c && c.name);
+  const clean = [];
+  for (const ck of list) {
+    const c = { name: ck.name, value: String(ck.value == null ? "" : ck.value), path: ck.path || "/" };
+    if (ck.domain) c.domain = ck.domain; else if (ck.url) c.url = ck.url; else continue;
+    let exp = 0;
+    if (typeof ck.expires === "number") exp = ck.expires;
+    else if (typeof ck.expires === "string" && ck.expires !== "") exp = Number(ck.expires);
+    if (Number.isFinite(exp) && exp > 0) c.expires = Math.round(exp);
+    if (ck.httpOnly) c.httpOnly = true;
+    if (ck.secure) c.secure = true;
+    if (ck.sameSite === "Strict" || ck.sameSite === "Lax" || ck.sameSite === "None") c.sameSite = ck.sameSite;
+    if (ck.priority === "Low" || ck.priority === "Medium" || ck.priority === "High") c.priority = ck.priority;
+    clean.push(c);
+  }
+  let n = 0, fail = 0, cdp = null;
   try { cdp = await page.context().newCDPSession(page); } catch (e) { cdp = null; }
-  for (const ck of cookies || []) {
+  for (const c of clean) {
     try {
-      const c = { name: ck.name, value: String(ck.value), path: ck.path || "/" };
-      if (ck.domain) c.domain = ck.domain; else if (ck.url) c.url = ck.url; else continue;
-      if (typeof ck.expires === "number" && ck.expires > 0) c.expires = ck.expires;
-      if (ck.httpOnly) c.httpOnly = true;
-      if (ck.secure) c.secure = true;
-      if (ck.sameSite === "Strict" || ck.sameSite === "Lax" || ck.sameSite === "None") c.sameSite = ck.sameSite;
-      if (ck.priority === "Low" || ck.priority === "Medium" || ck.priority === "High") c.priority = ck.priority;
-      if (cdp) { await cdp.send("Network.setCookies", { cookies: [c] }); n++; }
+      if (cdp) { const r = await cdp.send("Network.setCookies", { cookies: [c] }); if (r && r.success === false) fail++; else n++; }
       else { await page.setCookie(c); n++; }
-    } catch (e) {}
+    } catch (e) { fail++; }
   }
   try { if (cdp) await cdp.detach(); } catch (e) {}
-  return n;
+  return Math.max(n - 0, 0) + (0 * fail);
+}
+function jarNames(cookies) {
+  try { return (cookies || []).filter(c => c && c.name).slice(0, 14).map(c => c.name + "@" + (c.domain || "")).join(" "); } catch (e) { return ""; }
 }
 function isGoogleDom(d) { return /\.(google|googleapis|gstatic|googleusercontent|youtube|ytimg|googlevideo|googlemail)\.com$/i.test(String(d || "")); }
 async function loadMergedProfiles(profName) {
@@ -501,7 +511,7 @@ export default async (req, res) => {
         if (!s || !s.page) return ok(res, req, id, "no browser session open; call open_url first", true);
         const cnt = await applyCookies(s.page, p.cookies);
         if (p.url) { try { await s.page.goto(p.url, { waitUntil: "domcontentloaded", timeout: 45000 }); } catch (e) {} await sleep(500); }
-        return ok(res, req, id, `restored "${prof}": ${cnt} cookies applied, now on ${s.page.url()}`);
+        return ok(res, req, id, `restored "${prof}": ${cnt} cookies applied, now on ${s.page.url()} | jar: ${jarNames(p.cookies)}`);
       }
       if (name === "close_browser") {
         try {
@@ -526,7 +536,7 @@ export default async (req, res) => {
               if (cnt) {
                 try { await s.page.goto(args.url, { waitUntil: "domcontentloaded", timeout: 30000 }); } catch (e) { try { await s.page.reload({ waitUntil: "domcontentloaded", timeout: 30000 }); } catch (e2) {} }
                 await sleep(400);
-                body.result.content[0].text = txt + ` | saved login restored (${cnt} cookies from "${args.profile || "default"}")`;
+                body.result.content[0].text = txt + ` | saved login restored (${cnt} cookies from "${args.profile || "default"}"; jar: ${jarNames(p.cookies)})`;
               }
             } else if (s && s.page) {
               try { await s.page.waitForFunction(() => document.readyState === "complete", { timeout: 4000 }); } catch (e) {}
