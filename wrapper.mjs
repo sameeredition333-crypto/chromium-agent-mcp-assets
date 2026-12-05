@@ -514,6 +514,12 @@ export default async (req, res) => {
       }
       if (name === "save_session") {
         const prof = args.name || "default";
+        if (prof === "google") {
+          const sX = globalThis.__sess;
+          let ckX = [];
+          try { const cdpX = await sX.page.context().newCDPSession(sX.page); const rX = await cdpX.send("Network.getAllCookies"); ckX = rX.cookies || []; try { await cdpX.detach(); } catch (e) {} } catch (e) {}
+          if (!hasGoogleSession(ckX)) return ok(res, req, id, "refused to save profile \"google\": the current jar has no Google session cookies (the google profile holds the shared Google login; save under another name)", true);
+        }
         const saved = globalThis.__profSave ? await globalThis.__profSave(prof) : false;
         const suffix = process.env.GITHUB_TOKEN
           ? "Stored encrypted in the private state repo, so it is permanent."
