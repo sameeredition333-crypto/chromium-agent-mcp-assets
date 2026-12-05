@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.5.3 (site_login + auth_state + CDP restore + jar debug + login-jar overwrite guard on close/typed saves) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.5.3 (site-scoped auto-saves + google/site overlay restore) (site_login + auth_state + CDP restore + jar debug + login-jar overwrite guard on close/typed saves) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -337,9 +337,13 @@ async function saveAllCdp(page, name) {
     } catch (e) {}
     try { await cdp.detach(); } catch (e) {}
     try {
-      const prev = globalThis.__profLoad ? await globalThis.__profLoad(name) : null;
-      if (prev && prev.cookies && hasGoogleSession(prev.cookies) && !hasGoogleSession(cookies)) {
-        return "auto-save skipped for \"" + name + "\": current jar has no Google session cookies, refusing to overwrite the saved login";
+      const nm2 = String(name || "default");
+      const prev = globalThis.__profLoad ? await globalThis.__profLoad(nm2) : null;
+      if (nm2 === "google" && !hasGoogleSession(cookies)) {
+        return "auto-save skipped for \"google\": jar has no Google session cookies, refusing to save";
+      }
+      if (hasGoogleSession((prev && prev.cookies) || []) && !hasGoogleSession(cookies)) {
+        return "auto-save skipped for \"" + nm2 + "\": current jar has no Google session cookies, refusing to overwrite the saved login";
       }
     } catch (e) {}
     return await globalThis.__profSave(name, { url: page.url(), cookies });
