@@ -1,4 +1,4 @@
-// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.5.3.4 (site-scoped auto-saves + google/site overlay restore) (site_login + auth_state + CDP restore + jar debug + login-jar overwrite guard on close/typed saves) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.6.0 (adds takeover live-view links: start_takeover; site-scoped auto-saves + google/site overlay restore) (site_login + auth_state + CDP restore + jar debug + login-jar overwrite guard on close/typed saves) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
 //  - auto-restore of saved logins on open_url, auto-save on close_browser and
@@ -353,6 +353,180 @@ async function saveAllCdp(page, name) {
   } catch (e) { return await globalThis.__profSave(name); }
 }
 
+
+// ===== v9.6.0 takeover: live-view links. The signed link is the auth (no agent key on the phone). =====
+async function tkVerify(tok) {
+  try {
+    const secret = process.env.AGENT_TOKEN || process.env.SESSION_SECRET || "";
+    if (!secret || !tok || tok.indexOf(".") < 0) return null;
+    const { createHmac } = await import("node:crypto");
+    const i = tok.lastIndexOf(".");
+    const p64 = tok.slice(0, i), sig = tok.slice(i + 1);
+    const want = createHmac("sha256", secret).update(p64).digest("base64url");
+    if (sig !== want) return null;
+    const payload = JSON.parse(Buffer.from(p64, "base64url").toString("utf8"));
+    if (!payload || !payload.u || !payload.e || Date.now() > Number(payload.e)) return null;
+    return payload;
+  } catch (e) { return null; }
+}
+async function tkOwnerNs() {
+  try {
+    const { createHash } = await import("node:crypto");
+    process.env.CHROMIUM_PROFILE_NS = createHash("sha256").update(String(process.env.AGENT_TOKEN || "owner")).digest("hex").slice(0, 12);
+    const udir = "/tmp/chromium-agent-profiles-u/" + process.env.CHROMIUM_PROFILE_NS;
+    const fsU = await import("node:fs");
+    try { fsU.mkdirSync(udir, { recursive: true }); } catch (e) {}
+    process.env.CHROMIUM_PROFILES_DIR = udir;
+  } catch (e) {}
+}
+async function tkEnsurePage(payload, req, res) {
+  const s0 = globalThis.__sess;
+  if (s0 && s0.page) { try { s0.page.url(); return s0; } catch (e) {} }
+  const fake = { body: JSON.stringify({ jsonrpc: "2.0", id: 999003, method: "tools/call", params: { name: "open_url", arguments: { url: payload.u } } }), method: "POST", headers: Object.assign({}, req.headers) };
+  const rel = capture(res);
+  try { await core(fake, res); } catch (e) {}
+  rel();
+  const s = globalThis.__sess;
+  if (s && s.page) {
+    try { await s.page.waitForFunction(() => document.readyState === "complete", { timeout: 6000 }); } catch (e) {}
+    try { await sleep(600); } catch (e) {}
+  }
+  return (s && s.page) ? s : null;
+}
+async function tkViewport(page) {
+  try { const v = page.viewport(); if (v && v.width && v.height) return v; } catch (e) {}
+  try { const d = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })); if (d && d.width) return d; } catch (e) {}
+  return { width: 1280, height: 800 };
+}
+const TK_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Browser takeover (v9.6.0)</title><style>html,body{height:100%;overflow:hidden}body{background:#0b0e14;color:#e8eaf0;font-family:system-ui;margin:0;-webkit-user-select:none;user-select:none}#st{font-size:12px;color:#8b93a7;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#wrap{position:absolute;top:26px;left:0;right:0;bottom:110px;overflow:hidden}#shot{width:100%;display:block;touch-action:none}#bar{position:fixed;left:0;right:0;bottom:0;background:#11151f;padding:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}#pw{flex:1;min-width:120px;padding:10px;border-radius:8px;border:1px solid #2a3145;background:#0b0e14;color:#e8eaf0;font-size:16px}button{padding:10px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-size:15px}button.alt{background:#2a3145}</style></head><body><div id="st">loading live view (first load takes a few seconds)…</div><div id="wrap"><img id="shot" alt="live browser"></div><div id="bar"><input id="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="type here, tap the field in the picture first"><button id="send">Send</button><button class="alt" id="enter">Enter</button><button class="alt" id="bs">Backspace</button><button class="alt" id="save">Save login</button><button class="alt" id="restart">Restart</button></div><script>
+const TOK="__TOK__";
+const st=document.getElementById("st"),img=document.getElementById("shot");
+let lastOk=0,dwn=null;
+function post(a,extra){return fetch(location.pathname+"?takeover="+TOK,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(Object.assign({takeover:1,tk:TOK,a:a},extra||{}))}).then(r=>r.json()).catch(()=>({ok:0}))}
+async function frame(){
+  try{
+    const r=await fetch(location.pathname+"?takeover="+TOK+"&f="+Date.now(),{cache:"no-store"});
+    if(!r.ok)throw 0;
+    const b=await r.blob();
+    if(img.dataset.f)URL.revokeObjectURL(img.dataset.f);
+    img.dataset.f=URL.createObjectURL(b);
+    img.src=img.dataset.f;
+    lastOk=Date.now();st.textContent="live";
+  }catch(e){ if(Date.now()-lastOk>6000)st.textContent="reconnecting…"; }
+}
+img.addEventListener("pointerdown",ev=>{dwn={x:ev.clientX,y:ev.clientY}});
+img.addEventListener("pointerup",async ev=>{
+  if(!dwn)return;
+  const rc=img.getBoundingClientRect();
+  const moved=Math.abs(ev.clientX-dwn.x)+Math.abs(ev.clientY-dwn.y);
+  const k=(img.naturalWidth&&rc.width)?(img.naturalWidth/rc.width):2.2;
+  if(moved>14&&Math.abs(ev.clientY-dwn.y)>Math.abs(ev.clientX-dwn.x)){
+    st.textContent="scrolling…";await post("scroll",{dy:(dwn.y-ev.clientY)*k});setTimeout(frame,500);
+  }else{
+    const fx=(ev.clientX-rc.left)/rc.width, fy=(ev.clientY-rc.top)/rc.height;
+    if(fx>=0&&fx<=1&&fy>=0&&fy<=1){st.textContent="tapping…";await post("click",{fx:fx,fy:fy});setTimeout(frame,700);setTimeout(frame,1800);}
+  }
+  dwn=null;
+});
+document.getElementById("send").onclick=async()=>{
+  const el=document.getElementById("pw"),t=el.value;
+  if(!t)return;el.value="";
+  st.textContent="typing…";const r=await post("type",{text:t});
+  st.textContent=(r&&r.url)?("typed · "+r.url.slice(0,60)):"typed";setTimeout(frame,900);
+};
+document.getElementById("enter").onclick=async()=>{st.textContent="Enter…";await post("key",{k:"Enter"});setTimeout(frame,1200);};
+document.getElementById("bs").onclick=async()=>{await post("key",{k:"Backspace"});setTimeout(frame,700);};
+document.getElementById("restart").onclick=async()=>{st.textContent="restarting page…";await post("restart");setTimeout(frame,2500);};
+document.getElementById("save").onclick=async()=>{st.textContent="saving…";const r=await post("save");st.textContent=(r&&r.msg)?r.msg:"save attempted";setTimeout(frame,1200);};
+setInterval(frame,1100);frame();
+(async()=>{const r=await post("ping");if(r&&r.url)st.textContent="live · "+r.url.slice(0,70);})();
+</script></body></html>`;
+async function takeoverServe(req, res, tokenFromBody, postBody) {
+  const send = (code, ctype, body) => {
+    res.statusCode = code; res.setHeader("content-type", ctype); res.setHeader("cache-control", "no-store");
+    for (const [k, v] of Object.entries(CORS)) res.setHeader(k, v);
+    res.end(body);
+  };
+  const jout = (o) => send(200, "application/json", JSON.stringify(o));
+  const tok = (postBody && postBody.tk) || tokenFromBody || "";
+  const payload = await tkVerify(tok);
+  if (!payload) {
+    if (postBody) return jout({ ok: 0, msg: "link expired: ask for a fresh takeover link" });
+    return send(200, "text/html; charset=utf-8", '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#0b0e14;color:#e8eaf0;font-family:system-ui;padding:24px"><h2 style="font-size:18px">Link expired</h2><p style="color:#8b93a7;font-size:14px">This takeover link expired or is not valid. Ask Fo for a fresh one.</p></body>');
+  }
+  await tkOwnerNs();
+  await loadCore();
+  if (!core) return send(500, "text/plain; charset=utf-8", "server core failed to load");
+  if (!postBody) {
+    let isFrame = false;
+    try { isFrame = new URL(req.url || "", "https://x.local").searchParams.has("f"); } catch (e) {}
+    const s = await tkEnsurePage(payload, req, res);
+    if (!s) return send(500, "text/plain; charset=utf-8", "browser did not open");
+    if (!isFrame) {
+      try {
+        const wantOrigin = new URL(payload.u).origin;
+        const cur = s.page.url();
+        if (wantOrigin && cur && new URL(cur).origin !== wantOrigin) { await s.page.goto(payload.u, { waitUntil: "domcontentloaded", timeout: 45000 }); await sleep(600); }
+      } catch (e) {}
+      return send(200, "text/html; charset=utf-8", TK_PAGE.replace("__TOK__", tok));
+    }
+    try {
+      const buf = await s.page.screenshot({ type: "jpeg", quality: 45 });
+      res.statusCode = 200; res.setHeader("content-type", "image/jpeg"); res.setHeader("cache-control", "no-store");
+      for (const [k, v] of Object.entries(CORS)) res.setHeader(k, v);
+      res.end(buf);
+    } catch (e) { send(503, "text/plain; charset=utf-8", "frame failed: " + String((e && e.message) || e)); }
+    return;
+  }
+  const s = await tkEnsurePage(payload, req, res);
+  if (!s) return jout({ ok: 0, msg: "browser did not open; tap Restart" });
+  try {
+    const act = String(postBody.a || "");
+    if (act === "click") {
+      const v = await tkViewport(s.page);
+      const x = Math.max(0, Math.min(v.width - 1, Math.round(Number(postBody.fx) * v.width)));
+      const y = Math.max(0, Math.min(v.height - 1, Math.round(Number(postBody.fy) * v.height)));
+      await s.page.mouse.move(x, y); await sleep(60);
+      await s.page.mouse.down(); await sleep(40); await s.page.mouse.up();
+      await sleep(500);
+      return jout({ ok: 1, url: s.page.url() });
+    }
+    if (act === "type") {
+      const t = String(postBody.text || "");
+      if (t) await s.page.keyboard.type(t.slice(0, 200), { delay: 28 });
+      await sleep(250);
+      return jout({ ok: 1, url: s.page.url() });
+    }
+    if (act === "key") {
+      const k = String(postBody.k || "");
+      if (["Enter", "Tab", "Backspace", "Escape"].indexOf(k) < 0) return jout({ ok: 0, msg: "unsupported key" });
+      await s.page.keyboard.press(k); await sleep(600);
+      return jout({ ok: 1, url: s.page.url() });
+    }
+    if (act === "scroll") {
+      const dy = Math.max(-3000, Math.min(3000, Number(postBody.dy) || 0));
+      await s.page.mouse.wheel(0, dy); await sleep(300);
+      return jout({ ok: 1 });
+    }
+    if (act === "ping") return jout({ ok: 1, url: s.page.url() });
+    if (act === "restart") {
+      try { await s.page.goto(payload.u, { waitUntil: "domcontentloaded", timeout: 45000 }); } catch (e) {}
+      await sleep(800);
+      return jout({ ok: 1, url: s.page.url() });
+    }
+    if (act === "save") {
+      let ck = [];
+      try { const cdp = await s.page.context().newCDPSession(s.page); const r = await cdp.send("Network.getAllCookies"); ck = r.cookies || []; try { await cdp.detach(); } catch (e) {} } catch (e) {}
+      const prof = hasGoogleSession(ck) ? "google" : "default";
+      let saved = false;
+      try { saved = await saveAllCdp(s.page, prof); } catch (e) {}
+      const where = process.env.GITHUB_TOKEN ? "stored encrypted in the state repo" : "stored on this instance only (the GitHub token is still failing, so it will not survive a restart)";
+      return jout({ ok: saved ? 1 : 0, msg: saved ? ('login saved as "' + prof + '" (' + where + ")") : ('could not save "' + prof + '" — the GitHub token in the project env is still failing, so this save stayed local') });
+    }
+    return jout({ ok: 0, msg: "unknown action" });
+  } catch (e) { return jout({ ok: 0, msg: String((e && e.message) || e).slice(0, 200) }); }
+}
+
 const NEW_TOOLS = [
   {
     name: "save_session",
@@ -399,6 +573,11 @@ const NEW_TOOLS = [
     description: "Read-only check of where authentication stands on the current page: one of NOT_LOGGED_IN, GOOGLE_LOGIN_DETECTED, GOOGLE_ACCOUNT_SELECTION, AUTHENTICATION_IN_PROGRESS, USER_VERIFICATION_REQUIRED, USER_APPROVAL_PENDING, OAUTH_CONSENT_REQUIRED, AUTHENTICATED, AUTHENTICATION_FAILED, SESSION_EXPIRED, CAPTCHA_REQUIRED, with the evidence it saw.",
     inputSchema: { type: "object", properties: {} }
   },
+  {
+    name: "start_takeover",
+    description: "Open a live-view takeover link: the user opens it on their own phone, sees this browser live, and types their own password and taps approvals themselves (the password never passes through chat or the agent). The link is signed and expires (default 15 minutes). Optional url (default Google sign-in).",
+    inputSchema: { type: "object", properties: { url: { type: "string" }, ttl_minutes: { type: "number" } } }
+  },
 ];
 
 async function listProfiles() {
@@ -433,6 +612,17 @@ async function listProfiles() {
 
 export default async (req, res) => {
   try {
+    // v9.6.0 takeover: live-view links authenticate by signed token, before the agent key gate
+    try {
+      const u0 = new URL(req.url || "", "https://x.local");
+      const tk0 = u0.searchParams.get("takeover") || "";
+      if (tk0) return await takeoverServe(req, res, tk0, null);
+    } catch (e) {}
+    if (req.method === "POST") {
+      let tb = null;
+      try { tb = typeof req.body === "string" ? JSON.parse(req.body) : req.body; } catch (e) { tb = null; }
+      if (tb && typeof tb === "object" && tb.takeover === 1 && tb.tk) return await takeoverServe(req, res, null, tb);
+    }
     if (req.method !== "OPTIONS") {
       const expected = process.env.AGENT_TOKEN || "";
       if (expected) {
@@ -550,6 +740,18 @@ export default async (req, res) => {
         const cnt = await applyCookies(s.page, p.cookies);
         if (p.url) { try { await s.page.goto(p.url, { waitUntil: "domcontentloaded", timeout: 45000 }); } catch (e) {} await sleep(500); }
         return ok(res, req, id, `restored "${prof}": ${cnt} cookies applied, now on ${s.page.url()} | jar: ${jarNames(p.cookies)}`);
+      }
+      if (name === "start_takeover") {
+        const secret = process.env.AGENT_TOKEN || process.env.SESSION_SECRET || "";
+        if (!secret) return ok(res, req, id, "takeover needs the server key env set (AGENT_TOKEN).", true);
+        const { createHmac } = await import("node:crypto");
+        const ttlMin = Math.max(3, Math.min(60, Number(args.ttl_minutes) || 15));
+        const url0 = String(args.url || "").trim() || "https://accounts.google.com/";
+        const p64 = Buffer.from(JSON.stringify({ u: url0, e: Date.now() + ttlMin * 60000 })).toString("base64url");
+        const sig = createHmac("sha256", secret).update(p64).digest("base64url");
+        const host = String((req.headers && req.headers.host) || "chromium-ai-agent-mcp-sameeredition333-3763.vercel.app");
+        const link = "https://" + host + "/api/mcp?takeover=" + p64 + "." + sig;
+        return ok(res, req, id, "TAKEOVER LINK (valid " + ttlMin + " minutes; anyone holding this link can see and control this browser, so do not share it):\n\n" + link + "\n\nOpen it on your phone: it shows the live browser. Tap the password box in the picture, type with your own keyboard in the box at the bottom, tap Send, then Enter. Nothing you type passes through chat. When you are signed in, tap Save login on the page.");
       }
       if (name === "close_browser") {
         let closeSaveNote = "";
