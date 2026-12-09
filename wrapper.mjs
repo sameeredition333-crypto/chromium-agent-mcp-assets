@@ -354,7 +354,7 @@ async function saveAllCdp(page, name) {
 }
 
 
-// ===== v9.6.0 takeover: live-view links. The signed link is the auth (no agent key on the phone). =====
+// ===== v9.6.1 takeover: live-view links. The signed link is the auth (no agent key on the phone). =====
 async function tkVerify(tok) {
   try {
     const secret = process.env.AGENT_TOKEN || process.env.SESSION_SECRET || "";
@@ -398,12 +398,13 @@ async function tkViewport(page) {
   try { const d = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })); if (d && d.width) return d; } catch (e) {}
   return { width: 1280, height: 800 };
 }
-const TK_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Browser takeover (v9.6.0)</title><style>html,body{height:100%;overflow:hidden}body{background:#0b0e14;color:#e8eaf0;font-family:system-ui;margin:0;-webkit-user-select:none;user-select:none}#st{font-size:12px;color:#8b93a7;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#wrap{position:absolute;top:26px;left:0;right:0;bottom:110px;overflow:hidden}#shot{width:100%;display:block;touch-action:none}#bar{position:fixed;left:0;right:0;bottom:0;background:#11151f;padding:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}#pw{flex:1;min-width:120px;padding:10px;border-radius:8px;border:1px solid #2a3145;background:#0b0e14;color:#e8eaf0;font-size:16px}button{padding:10px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-size:15px}button.alt{background:#2a3145}</style></head><body><div id="st">loading live view (first load takes a few seconds)…</div><div id="wrap"><img id="shot" alt="live browser"></div><div id="bar"><input id="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="type here, tap the field in the picture first"><button id="send">Send</button><button class="alt" id="enter">Enter</button><button class="alt" id="bs">Backspace</button><button class="alt" id="save">Save login</button><button class="alt" id="restart">Restart</button></div><script>
+const TK_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Browser takeover (v9.6.1)</title><style>html,body{height:100%;overflow:hidden}body{background:#0b0e14;color:#e8eaf0;font-family:system-ui;margin:0;-webkit-user-select:none;user-select:none}#st{font-size:12px;color:#8b93a7;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#wrap{position:absolute;top:26px;left:0;right:0;bottom:110px;overflow:hidden}#shot{width:100%;display:block;touch-action:none}#bar{position:fixed;left:0;right:0;bottom:0;background:#11151f;padding:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}#pw{flex:1;min-width:120px;padding:10px;border-radius:8px;border:1px solid #2a3145;background:#0b0e14;color:#e8eaf0;font-size:16px}button{padding:10px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-size:15px}button.alt{background:#2a3145}</style></head><body><div id="st">loading live view (first load takes a few seconds)…</div><div id="wrap"><img id="shot" alt="live browser"></div><div id="bar"><input id="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="type here, tap the field in the picture first"><button id="send">Send</button><button class="alt" id="enter">Enter</button><button class="alt" id="bs">Backspace</button><button class="alt" id="save">Save login</button><button class="alt" id="restart">Restart</button></div><script>
 const TOK="__TOK__";
 const st=document.getElementById("st"),img=document.getElementById("shot");
 let lastOk=0,dwn=null;
-function post(a,extra){return fetch(location.pathname+"?takeover="+TOK,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(Object.assign({takeover:1,tk:TOK,a:a},extra||{}))}).then(r=>r.json()).catch(()=>({ok:0}))}
+let busy=0,fbusy=0;function post(a,extra){busy=1;return fetch(location.pathname+"?takeover="+TOK,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(Object.assign({takeover:1,tk:TOK,a:a},extra||{}))}).then(r=>r.json()).catch(()=>({ok:0})).finally(()=>{busy=0})}
 async function frame(){
+  if(fbusy)return; fbusy=1;
   try{
     const r=await fetch(location.pathname+"?takeover="+TOK+"&f="+Date.now(),{cache:"no-store"});
     if(!r.ok)throw 0;
@@ -413,6 +414,7 @@ async function frame(){
     img.src=img.dataset.f;
     lastOk=Date.now();st.textContent="live";
   }catch(e){ if(Date.now()-lastOk>6000)st.textContent="reconnecting…"; }
+  fbusy=0;
 }
 img.addEventListener("pointerdown",ev=>{dwn={x:ev.clientX,y:ev.clientY}});
 img.addEventListener("pointerup",async ev=>{
@@ -438,7 +440,7 @@ document.getElementById("enter").onclick=async()=>{st.textContent="Enter…";awa
 document.getElementById("bs").onclick=async()=>{await post("key",{k:"Backspace"});setTimeout(frame,700);};
 document.getElementById("restart").onclick=async()=>{st.textContent="restarting page…";await post("restart");setTimeout(frame,2500);};
 document.getElementById("save").onclick=async()=>{st.textContent="saving…";const r=await post("save");st.textContent=(r&&r.msg)?r.msg:"save attempted";setTimeout(frame,1200);};
-setInterval(frame,1100);frame();
+(async function poll(){for(;;){if(!busy&&!fbusy){try{await frame()}catch(e){}}await new Promise(r=>setTimeout(r,1100))}})();
 (async()=>{const r=await post("ping");if(r&&r.url)st.textContent="live · "+r.url.slice(0,70);})();
 </script></body></html>`;
 async function takeoverServe(req, res, tokenFromBody, postBody) {
@@ -471,7 +473,8 @@ async function takeoverServe(req, res, tokenFromBody, postBody) {
       return send(200, "text/html; charset=utf-8", TK_PAGE.replace("__TOK__", tok));
     }
     try {
-      const buf = await s.page.screenshot({ type: "jpeg", quality: 45 });
+      let buf = await s.page.screenshot({ type: "jpeg", quality: 45 });
+      if (!buf || buf.length < 1500) { try { await sleep(700); buf = await s.page.screenshot({ type: "jpeg", quality: 45 }); } catch (e) {} }
       res.statusCode = 200; res.setHeader("content-type", "image/jpeg"); res.setHeader("cache-control", "no-store");
       for (const [k, v] of Object.entries(CORS)) res.setHeader(k, v);
       res.end(buf);
@@ -612,17 +615,17 @@ async function listProfiles() {
 
 export default async (req, res) => {
   try {
-    // v9.6.0 takeover: live-view links authenticate by signed token, before the agent key gate
+    // v9.6.1 takeover: signed links authenticate before the agent key gate; POST actions route BEFORE the GET branch
     try {
       const u0 = new URL(req.url || "", "https://x.local");
       const tk0 = u0.searchParams.get("takeover") || "";
-      if (tk0) return await takeoverServe(req, res, tk0, null);
+      let tb0 = null;
+      if (req.method === "POST") {
+        try { tb0 = typeof req.body === "string" ? JSON.parse(req.body) : req.body; } catch (e) { tb0 = null; }
+      }
+      if (tb0 && typeof tb0 === "object" && tb0.takeover === 1 && tb0.tk) return await takeoverServe(req, res, null, tb0);
+      if (tk0 && req.method !== "POST") return await takeoverServe(req, res, tk0, null);
     } catch (e) {}
-    if (req.method === "POST") {
-      let tb = null;
-      try { tb = typeof req.body === "string" ? JSON.parse(req.body) : req.body; } catch (e) { tb = null; }
-      if (tb && typeof tb === "object" && tb.takeover === 1 && tb.tk) return await takeoverServe(req, res, null, tb);
-    }
     if (req.method !== "OPTIONS") {
       const expected = process.env.AGENT_TOKEN || "";
       if (expected) {
