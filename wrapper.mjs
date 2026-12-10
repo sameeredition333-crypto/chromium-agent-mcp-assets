@@ -19,11 +19,11 @@
 //    burning steps silently when the model call fails
 import { createRequire } from "node:module";
 
-const CORE_SHA = "e191ea47f613da62d8a2d4ed1100a995cdab35252ccd33c060cb9dce09a22185";
-const CORE_BASE = "https://raw.githubusercontent.com/sameeredition333-crypto/chromium-agent-mcp-assets/main/core95.c";
+const CORE_SHA = "9d4a5c815c2abef396481ec1c1ee3a3c45373c41af854bb2aa847c32271736ba";
+const CORE_BASE = "https://raw.githubusercontent.com/sameeredition333-crypto/chromium-agent-mcp-assets/main/core96.c";
 const CORE_PARTS = 6;
 const STATE_API = "https://api.github.com/repos/sameeredition333-crypto/chromium-agent-mcp-state/contents/profiles";
-const CACHE_BUST = "18";
+const CACHE_BUST = "19";
 
 let core = null, loadErr = null;
 async function loadCore() {
@@ -354,7 +354,7 @@ async function saveAllCdp(page, name) {
 }
 
 
-// ===== v9.6.4 takeover: live-view links. The signed link is the auth (no agent key on the phone). =====
+// ===== v9.6.5 takeover: live-view links. The signed link is the auth (no agent key on the phone). =====
 async function tkVerify(tok) {
   try {
     const secret = process.env.AGENT_TOKEN || process.env.SESSION_SECRET || "";
@@ -398,7 +398,7 @@ async function tkViewport(page) {
   try { const d = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })); if (d && d.width) return d; } catch (e) {}
   return { width: 1280, height: 800 };
 }
-const TK_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Browser takeover (v9.6.4)</title><style>html,body{height:100%;overflow:hidden}body{background:#0b0e14;color:#e8eaf0;font-family:system-ui;margin:0;-webkit-user-select:none;user-select:none}#st{font-size:12px;color:#8b93a7;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#wrap{position:absolute;top:26px;left:0;right:0;bottom:110px;overflow:hidden}#shot{width:100%;display:block;touch-action:none}#bar{position:fixed;left:0;right:0;bottom:0;background:#11151f;padding:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}#pw{flex:1;min-width:120px;padding:10px;border-radius:8px;border:1px solid #2a3145;background:#0b0e14;color:#e8eaf0;font-size:16px}button{padding:10px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-size:15px}button.alt{background:#2a3145}</style></head><body><div id="st">loading live view (first load takes a few seconds)…</div><div id="wrap"><img id="shot" alt="live browser"></div><div id="bar"><input id="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="type here, tap the field in the picture first"><button id="send">Send</button><button class="alt" id="enter">Enter</button><button class="alt" id="bs">Backspace</button><button class="alt" id="save">Save login</button><button class="alt" id="restart">Restart</button></div><script>
+const TK_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Browser takeover (v9.6.5)</title><style>html,body{height:100%;overflow:hidden}body{background:#0b0e14;color:#e8eaf0;font-family:system-ui;margin:0;-webkit-user-select:none;user-select:none}#st{font-size:12px;color:#8b93a7;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#wrap{position:absolute;top:26px;left:0;right:0;bottom:110px;overflow:hidden}#shot{width:100%;display:block;touch-action:none}#bar{position:fixed;left:0;right:0;bottom:0;background:#11151f;padding:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}#pw{flex:1;min-width:120px;padding:10px;border-radius:8px;border:1px solid #2a3145;background:#0b0e14;color:#e8eaf0;font-size:16px}button{padding:10px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-size:15px}button.alt{background:#2a3145}</style></head><body><div id="st">loading live view (first load takes a few seconds)…</div><div id="wrap"><img id="shot" alt="live browser"></div><div id="bar"><input id="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="type here, tap the field in the picture first"><button id="send">Send</button><button class="alt" id="enter">Enter</button><button class="alt" id="bs">Backspace</button><button class="alt" id="save">Save login</button><button class="alt" id="restart">Restart</button></div><script>
 const TOK="__TOK__";
 const st=document.getElementById("st"),img=document.getElementById("shot");
 let lastOk=0,dwn=null;let taps=[],curUrl="",prevUrl="",bounceTries=0,replaying=0,lastText="",lastSendAt=0,sentPwd="";
@@ -652,7 +652,7 @@ async function listProfiles() {
 
 export default async (req, res) => {
   try {
-    // v9.6.4 takeover: signed links authenticate before the agent key gate; POST actions route BEFORE the GET branch
+    // v9.6.5 takeover: signed links authenticate before the agent key gate; POST actions route BEFORE the GET branch
     try {
       const u0 = new URL(req.url || "", "https://x.local");
       const tk0 = u0.searchParams.get("takeover") || "";
