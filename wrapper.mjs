@@ -354,7 +354,7 @@ async function saveAllCdp(page, name) {
 }
 
 
-// ===== v9.6.3 takeover: live-view links. The signed link is the auth (no agent key on the phone). =====
+// ===== v9.6.4 takeover: live-view links. The signed link is the auth (no agent key on the phone). =====
 async function tkVerify(tok) {
   try {
     const secret = process.env.AGENT_TOKEN || process.env.SESSION_SECRET || "";
@@ -398,7 +398,7 @@ async function tkViewport(page) {
   try { const d = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })); if (d && d.width) return d; } catch (e) {}
   return { width: 1280, height: 800 };
 }
-const TK_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Browser takeover (v9.6.3)</title><style>html,body{height:100%;overflow:hidden}body{background:#0b0e14;color:#e8eaf0;font-family:system-ui;margin:0;-webkit-user-select:none;user-select:none}#st{font-size:12px;color:#8b93a7;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#wrap{position:absolute;top:26px;left:0;right:0;bottom:110px;overflow:hidden}#shot{width:100%;display:block;touch-action:none}#bar{position:fixed;left:0;right:0;bottom:0;background:#11151f;padding:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}#pw{flex:1;min-width:120px;padding:10px;border-radius:8px;border:1px solid #2a3145;background:#0b0e14;color:#e8eaf0;font-size:16px}button{padding:10px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-size:15px}button.alt{background:#2a3145}</style></head><body><div id="st">loading live view (first load takes a few seconds)…</div><div id="wrap"><img id="shot" alt="live browser"></div><div id="bar"><input id="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="type here, tap the field in the picture first"><button id="send">Send</button><button class="alt" id="enter">Enter</button><button class="alt" id="bs">Backspace</button><button class="alt" id="save">Save login</button><button class="alt" id="restart">Restart</button></div><script>
+const TK_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Browser takeover (v9.6.4)</title><style>html,body{height:100%;overflow:hidden}body{background:#0b0e14;color:#e8eaf0;font-family:system-ui;margin:0;-webkit-user-select:none;user-select:none}#st{font-size:12px;color:#8b93a7;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#wrap{position:absolute;top:26px;left:0;right:0;bottom:110px;overflow:hidden}#shot{width:100%;display:block;touch-action:none}#bar{position:fixed;left:0;right:0;bottom:0;background:#11151f;padding:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}#pw{flex:1;min-width:120px;padding:10px;border-radius:8px;border:1px solid #2a3145;background:#0b0e14;color:#e8eaf0;font-size:16px}button{padding:10px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-size:15px}button.alt{background:#2a3145}</style></head><body><div id="st">loading live view (first load takes a few seconds)…</div><div id="wrap"><img id="shot" alt="live browser"></div><div id="bar"><input id="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="type here, tap the field in the picture first"><button id="send">Send</button><button class="alt" id="enter">Enter</button><button class="alt" id="bs">Backspace</button><button class="alt" id="save">Save login</button><button class="alt" id="restart">Restart</button></div><script>
 const TOK="__TOK__";
 const st=document.getElementById("st"),img=document.getElementById("shot");
 let lastOk=0,dwn=null;let taps=[],curUrl="",prevUrl="",bounceTries=0,replaying=0,lastText="",lastSendAt=0,sentPwd="";
@@ -432,7 +432,7 @@ img.addEventListener("pointerup",async ev=>{
 });
 document.getElementById("send").onclick=async()=>{
   const el=document.getElementById("pw"),t=el.value;
-  if(!t)return;el.value="";lastText=t;lastSendAt=Date.now();if(/\/v3\/signin\/challenge\/pwd/.test(curUrl))sentPwd=t;
+  if(!t)return;el.value="";lastText=t;lastSendAt=Date.now();if(/\\/v3\\/signin\\/challenge\\/pwd/.test(curUrl))sentPwd=t;
   st.textContent="typing…";const r=await post("type",{text:t});
   st.textContent=(r&&r.url)?("typed · "+r.url.slice(0,60)):"typed";setTimeout(frame,900);
 };
@@ -453,19 +453,19 @@ async function retryBounce(){
     await post("click",{fx:field.fx,fy:field.fy});await slept(1000);
     if(lastText){await post("type",{text:lastText});await slept(900);await post("key",{k:"Enter"});}
     let got=false;
-    for(let k=0;k<8;k++){await slept(1500);const r2=await post("ping");if(r2&&r2.url){curUrl=r2.url;if(/\/v3\/signin\/challenge\/pwd/.test(curUrl)){got=true;break;}}}
+    for(let k=0;k<8;k++){await slept(1500);const r2=await post("ping");if(r2&&r2.url){curUrl=r2.url;if(/\\/v3\\/signin\\/challenge\\/pwd/.test(curUrl)){got=true;break;}}}
     if(got&&sentPwd){await slept(700);await post("type",{text:sentPwd});await slept(900);await post("key",{k:"Enter"});st.textContent="retried email + password — watch your phone for the approval";}
     else{st.textContent="retried the email step — continue from where it stopped";}
   }
   replaying=0;
-  setTimeout(async()=>{if(!replaying&&bounceTries>=3&&/\/v3\/signin\/identifier/.test(curUrl))st.textContent="still bouncing. wait ~2 minutes, then retype — Google's checks open up in windows";},12000);
+  setTimeout(async()=>{if(!replaying&&bounceTries>=3&&/\\/v3\\/signin\\/identifier/.test(curUrl))st.textContent="still bouncing. wait ~2 minutes, then retype — Google's checks open up in windows";},12000);
 }
 async function watch(){
   const r=await post("ping");const u=(r&&r.url)||"";
   if(u){prevUrl=curUrl;curUrl=u;
-    if(/\/v3\/signin\/challenge\/dp/.test(curUrl)){st.textContent="approval step: tap Yes on your phone quickly";}
-    else if(!replaying&&/\/v3\/signin\/challenge\/pwd/.test(curUrl)&&bounceTries===0){st.textContent="password page — type your password, Send, then Enter or tap Next";}
-    if(/\/v3\/signin\/challenge/.test(prevUrl)&&/\/v3\/signin\/identifier/.test(curUrl)&&lastSendAt&&(Date.now()-lastSendAt)<90000&&!replaying){retryBounce();}
+    if(/\\/v3\\/signin\\/challenge\\/dp/.test(curUrl)){st.textContent="approval step: tap Yes on your phone quickly";}
+    else if(!replaying&&/\\/v3\\/signin\\/challenge\\/pwd/.test(curUrl)&&bounceTries===0){st.textContent="password page — type your password, Send, then Enter or tap Next";}
+    if(/\\/v3\\/signin\\/challenge/.test(prevUrl)&&/\\/v3\\/signin\\/identifier/.test(curUrl)&&lastSendAt&&(Date.now()-lastSendAt)<90000&&!replaying){retryBounce();}
   }
   setTimeout(watch,3000);
 }
@@ -652,7 +652,7 @@ async function listProfiles() {
 
 export default async (req, res) => {
   try {
-    // v9.6.3 takeover: signed links authenticate before the agent key gate; POST actions route BEFORE the GET branch
+    // v9.6.4 takeover: signed links authenticate before the agent key gate; POST actions route BEFORE the GET branch
     try {
       const u0 = new URL(req.url || "", "https://x.local");
       const tk0 = u0.searchParams.get("takeover") || "";
