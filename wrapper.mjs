@@ -638,6 +638,7 @@ async function takeoverServe(req, res, tokenFromBody, postBody) {
       const prof = hasGoogleSession(ck) ? "google" : "default";
       let saved = false;
       try { saved = await saveAllCdp(s.page, prof); } catch (e) {}
+      try { if (saved) await saveAllCdp(s.page, "handback"); } catch (e) {}
       try {
         const rec = await hoLoad();
         if (rec && rec.why && rec.status !== "done") await hoSave(Object.assign({}, rec, { status: "done", done_at: Date.now(), saved_at: saved ? Date.now() : null, saved_profile: prof }));
