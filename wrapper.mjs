@@ -626,6 +626,7 @@ async function takeoverServe(req, res, tokenFromBody, postBody) {
     if (act === "save") {
       let ck = [];
       try { const cdp = await s.page.context().newCDPSession(s.page); const r = await cdp.send("Network.getAllCookies"); ck = r.cookies || []; try { await cdp.detach(); } catch (e) {} } catch (e) {}
+      if (ck.length < 5) return jout({ ok: 0, msg: "not saved: the browser has only " + ck.length + " cookies, so there is no login to save yet and nothing was overwritten. Finish the login first, then tap Save login." });
       const prof = hasGoogleSession(ck) ? "google" : "default";
       let saved = false;
       try { saved = await saveAllCdp(s.page, prof); } catch (e) {}
@@ -635,15 +636,20 @@ async function takeoverServe(req, res, tokenFromBody, postBody) {
     if (act === "done") {
       let ck = [];
       try { const cdp = await s.page.context().newCDPSession(s.page); const r = await cdp.send("Network.getAllCookies"); ck = r.cookies || []; try { await cdp.detach(); } catch (e) {} } catch (e) {}
-      const prof = hasGoogleSession(ck) ? "google" : "default";
+      let prof = null;
       let saved = false;
-      try { saved = await saveAllCdp(s.page, prof); } catch (e) {}
-      try { if (saved) await saveAllCdp(s.page, "handback"); } catch (e) {}
+      let hoWhy = "";
+      if (ck.length < 5) { hoWhy = "the browser had only " + ck.length + " cookies, so no login was saved (nothing was overwritten)"; }
+      else {
+        prof = hasGoogleSession(ck) ? "google" : "default";
+        try { saved = await saveAllCdp(s.page, prof); } catch (e) {}
+        try { if (saved) await saveAllCdp(s.page, "handback"); } catch (e) {}
+      }
       try {
         const rec = await hoLoad();
-        if (rec && rec.why && rec.status !== "done") await hoSave(Object.assign({}, rec, { status: "done", done_at: Date.now(), saved_at: saved ? Date.now() : null, saved_profile: prof }));
+        if (rec && rec.why && rec.status !== "done") await hoSave(Object.assign({}, rec, { status: "done", done_at: Date.now(), saved_at: saved ? Date.now() : null, saved_profile: saved ? prof : null }));
       } catch (e) {}
-      return jout({ ok: 1, saved: saved ? 1 : 0, msg: saved ? ("handed back to Fo, login saved as " + prof) : "handed back to Fo (login could not be saved)" });
+      return jout({ ok: 1, saved: saved ? 1 : 0, msg: saved ? ("handed back to Fo, login saved as " + prof) : ("handed back to Fo. " + (hoWhy || "login could not be saved")) });
     }
     return jout({ ok: 0, msg: "unknown action" });
   } catch (e) { return jout({ ok: 0, msg: String((e && e.message) || e).slice(0, 200) }); }
