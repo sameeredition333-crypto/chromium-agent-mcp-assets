@@ -366,9 +366,17 @@ async function tkVerify(tok) {
     const want = createHmac("sha256", secret).update(p64).digest("base64url");
     if (sig !== want) return null;
     const payload = JSON.parse(Buffer.from(p64, "base64url").toString("utf8"));
-    if (!payload || !payload.u || !payload.e || Date.now() > Number(payload.e)) return null;
+    if (!payload || !payload.e || Date.now() > Number(payload.e)) return null;
+    if (!payload.u && !payload.r) return null;
     return payload;
   } catch (e) { return null; }
+}
+async function tkUrl(payload) {
+  try {
+    if (payload && payload.u) return payload.u;
+    const rec = await hoLoad();
+    return (rec && rec.url) || "about:blank";
+  } catch (e) { return "about:blank"; }
 }
 async function tkOwnerNs() {
   try {
@@ -383,7 +391,8 @@ async function tkOwnerNs() {
 async function tkEnsurePage(payload, req, res) {
   const s0 = globalThis.__sess;
   if (s0 && s0.page) { try { s0.page.url(); return s0; } catch (e) {} }
-  const fake = { body: JSON.stringify({ jsonrpc: "2.0", id: 999003, method: "tools/call", params: { name: "open_url", arguments: { url: payload.u } } }), method: "POST", headers: Object.assign({}, req.headers) };
+  const u0 = await tkUrl(payload);
+  const fake = { body: JSON.stringify({ jsonrpc: "2.0", id: 999003, method: "tools/call", params: { name: "open_url", arguments: { url: u0 } } }), method: "POST", headers: Object.assign({}, req.headers) };
   const rel = capture(res);
   try { await core(fake, res); } catch (e) {}
   rel();
@@ -420,11 +429,12 @@ async function hoSave(rec) {
     return true;
   } catch (e) { return false; }
 }
-async function hoMintLink(req, url0, ttlMin) {
+async function hoMintLink(req, url0, ttlMin, recId) {
   const secret = process.env.AGENT_TOKEN || process.env.SESSION_SECRET || "";
   if (!secret) return { link: null };
   const { createHmac } = await import("node:crypto");
-  const p64 = Buffer.from(JSON.stringify({ u: url0, e: Date.now() + ttlMin * 60000 })).toString("base64url");
+  const body = recId ? { r: recId, e: Date.now() + ttlMin * 60000 } : { u: url0, e: Date.now() + ttlMin * 60000 };
+  const p64 = Buffer.from(JSON.stringify(body)).toString("base64url");
   const sig = createHmac("sha256", secret).update(p64).digest("base64url");
   const host = String((req.headers && req.headers.host) || "chromium-ai-agent-mcp-sameeredition333-3763.vercel.app");
   return { p64: p64, sig: sig, link: "https://" + host + "/api/mcp?takeover=" + p64 + "." + sig };
@@ -554,9 +564,10 @@ async function takeoverServe(req, res, tokenFromBody, postBody) {
     if (!s) return send(500, "text/plain; charset=utf-8", "browser did not open");
     if (!isFrame) {
       try {
-        const wantOrigin = new URL(payload.u).origin;
+        const u0 = await tkUrl(payload);
+        const wantOrigin = new URL(u0).origin;
         const cur = s.page.url();
-        if (wantOrigin && cur && new URL(cur).origin !== wantOrigin) { await s.page.goto(payload.u, { waitUntil: "domcontentloaded", timeout: 45000 }); await sleep(600); }
+        if (wantOrigin && cur && new URL(cur).origin !== wantOrigin) { await s.page.goto(u0, { waitUntil: "domcontentloaded", timeout: 45000 }); await sleep(600); }
       } catch (e) {}
       let hoJson = null;
       try {
@@ -919,7 +930,7 @@ export default async (req, res) => {
           status: "waiting"
         };
         await hoSave(rec);
-        const m = await hoMintLink(req, url0, ttlMin);
+        const m = await hoMintLink(req, url0, ttlMin, rec.id);
         if (!m.link) return ok(res, req, id, "handoff armed but the takeover link could not be minted", true);
         const L = [];
         L.push("HANDOFF LINK (valid " + ttlMin + " minutes; anyone holding this link can see and control this browser, so do not share it):");
