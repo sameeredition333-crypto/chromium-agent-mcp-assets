@@ -445,7 +445,7 @@ async function hoReadText(page) {
     return String(t || "");
   } catch (e) { return ""; }
 }
-const TK_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Browser takeover (v9.7.0)</title><style>html,body{height:100%;overflow:hidden}body{background:#0b0e14;color:#e8eaf0;font-family:system-ui;margin:0;-webkit-user-select:none;user-select:none}#st{font-size:12px;color:#8b93a7;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#wrap{position:absolute;top:26px;left:0;right:0;bottom:110px;overflow:hidden}#shot{width:100%;display:block;touch-action:none}#bar{position:fixed;left:0;right:0;bottom:0;background:#11151f;padding:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}#pw{flex:1;min-width:120px;padding:10px;border-radius:8px;border:1px solid #2a3145;background:#0b0e14;color:#e8eaf0;font-size:16px}button{padding:10px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-size:15px}button.alt{background:#2a3145}#done{background:#15803d}#ho{display:none;position:fixed;left:0;right:0;top:0;z-index:9;background:#15803d;color:#fff;padding:8px 10px;font-size:13px;line-height:1.4;max-height:38%;overflow:auto;font-weight:500}</style></head><body><div id="ho"></div><div id="st">loading live view (first load takes a few seconds)…</div><div id="wrap"><img id="shot" alt="live browser"></div><div id="bar"><input id="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="type here, tap the field in the picture first"><button id="send">Send</button><button class="alt" id="enter">Enter</button><button class="alt" id="bs">Backspace</button><button class="alt" id="save">Save login</button><button class="alt" id="restart">Restart</button><button id="done">Done, hand back</button></div><script>
+const TK_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Browser takeover (v9.8.0)</title><style>html,body{height:100%;overflow:hidden}body{background:#0b0e14;color:#e8eaf0;font-family:system-ui;margin:0;-webkit-user-select:none;user-select:none;position:relative}#st{font-size:12px;color:#8b93a7;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#rs{position:absolute;right:6px;top:2px;z-index:5;background:#11151f;border:0;color:#8b93a7;font-size:15px;padding:2px 10px;border-radius:6px}#wrap{position:absolute;top:26px;left:0;right:0;bottom:56px;overflow:hidden}#shot{width:100%;display:block;touch-action:none}#bar{position:fixed;left:0;right:0;bottom:0;background:#11151f;padding:8px;display:flex;gap:6px;align-items:center}#pw{flex:1;min-width:100px;padding:10px;border-radius:8px;border:1px solid #2a3145;background:#0b0e14;color:#e8eaf0;font-size:16px}button{padding:10px 14px;border-radius:8px;border:0;background:#2a3145;color:#fff;font-size:15px}#done{background:#15803d}#ho{display:none;position:fixed;left:0;right:0;top:0;z-index:9;background:#15803d;color:#fff;padding:8px 10px;font-size:13px;line-height:1.4;max-height:38%;overflow:auto;font-weight:500}</style></head><body><div id="ho"></div><div id="st">loading live view (first load takes a few seconds)…<button id="rs" title="restart page">↻</button></div><div id="wrap"><img id="shot" alt="live browser"></div><div id="bar"><input id="pw" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="tap a field in the picture, then type here"><button id="done">Done, hand back</button></div><script>
 const TOK="__TOK__";
 const st=document.getElementById("st"),img=document.getElementById("shot");
 let lastOk=0,dwn=null;let taps=[],curUrl="",prevUrl="",bounceTries=0,replaying=0,lastText="",lastSendAt=0,sentPwd="";
@@ -473,20 +473,24 @@ img.addEventListener("pointerup",async ev=>{
     st.textContent="scrolling…";await post("scroll",{dy:(dwn.y-ev.clientY)*k});setTimeout(frame,500);
   }else{
     const fx=(ev.clientX-rc.left)/rc.width, fy=(ev.clientY-rc.top)/rc.height;
-    if(fx>=0&&fx<=1&&fy>=0&&fy<=1){taps.push({fx:fx,fy:fy,at:Date.now()});st.textContent="tapping…";await post("click",{fx:fx,fy:fy});setTimeout(frame,700);setTimeout(frame,1800);}
+    if(fx>=0&&fx<=1&&fy>=0&&fy<=1){taps.push({fx:fx,fy:fy,at:Date.now()});fieldBuf="";st.textContent="tapping…";await post("click",{fx:fx,fy:fy});try{inp.focus({preventScroll:true})}catch(e){inp.focus()}setTimeout(frame,700);setTimeout(frame,1800);}
   }
   dwn=null;
 });
-document.getElementById("send").onclick=async()=>{
-  const el=document.getElementById("pw"),t=el.value;
-  if(!t)return;el.value="";lastText=t;lastSendAt=Date.now();if(/\\/v3\\/signin\\/challenge\\/pwd/.test(curUrl))sentPwd=t;
-  st.textContent="typing…";const r=await post("type",{text:t});
-  st.textContent=(r&&r.url)?("typed · "+r.url.slice(0,60)):"typed";setTimeout(frame,900);
-};
-document.getElementById("enter").onclick=async()=>{st.textContent="Enter…";await post("key",{k:"Enter"});setTimeout(frame,1200);};
-document.getElementById("bs").onclick=async()=>{await post("key",{k:"Backspace"});setTimeout(frame,700);};
-document.getElementById("restart").onclick=async()=>{st.textContent="restarting page…";await post("restart");setTimeout(frame,2500);};
-document.getElementById("save").onclick=async()=>{st.textContent="saving…";const r=await post("save");st.textContent=(r&&r.msg)?r.msg:"save attempted";setTimeout(frame,1200);};
+const inp=document.getElementById("pw");
+let pend="",tq=Promise.resolve(),fieldBuf="";
+function flush(){
+  const t=pend;pend="";
+  if(t){const tt=t;tq=tq.then(async()=>{st.textContent="typing…";const r=await post("type",{text:tt});fieldBuf+=tt;lastText=fieldBuf;if(r&&r.url)st.textContent="typed · "+r.url.slice(0,60);setTimeout(frame,700);});}
+  return tq;
+}
+inp.addEventListener("beforeinput",e=>{if(e.inputType==="insertLineBreak"){e.preventDefault();}else if(e.inputType!=="insertText"||!e.data){e.preventDefault();}});
+inp.addEventListener("input",()=>{if(inp.value){pend+=inp.value;inp.value="";flush();}});
+inp.addEventListener("keydown",e=>{
+  if(e.key==="Enter"){e.preventDefault();tq=flush().then(async()=>{st.textContent="Enter…";await post("key",{k:"Enter"});lastSendAt=Date.now();if(/\\/v3\\/signin\\/challenge\\/pwd/.test(curUrl))sentPwd=fieldBuf;setTimeout(frame,1200);});}
+  else if(e.key==="Backspace"){e.preventDefault();tq=tq.then(async()=>{await post("key",{k:"Backspace"});if(fieldBuf)fieldBuf=fieldBuf.slice(0,-1);setTimeout(frame,600);});}
+});
+document.getElementById("rs").onclick=async()=>{st.textContent="restarting page…";await post("restart");setTimeout(frame,2500);};
 function slept(ms){return new Promise(r=>setTimeout(r,ms))}
 async function retryBounce(){
   if(replaying||bounceTries>=3)return;
@@ -511,7 +515,7 @@ async function watch(){
   const r=await post("ping");const u=(r&&r.url)||"";
   if(u){prevUrl=curUrl;curUrl=u;
     if(/\\/v3\\/signin\\/challenge\\/dp/.test(curUrl)){st.textContent="approval step: tap Yes on your phone quickly";}
-    else if(!replaying&&/\\/v3\\/signin\\/challenge\\/pwd/.test(curUrl)&&bounceTries===0){st.textContent="password page — type your password, Send, then Enter or tap Next";}
+    else if(!replaying&&/\\/v3\\/signin\\/challenge\\/pwd/.test(curUrl)&&bounceTries===0){st.textContent="password page — tap the password field, type here, then Enter";}
     if(/\\/v3\\/signin\\/challenge/.test(prevUrl)&&/\\/v3\\/signin\\/identifier/.test(curUrl)&&lastSendAt&&(Date.now()-lastSendAt)<90000&&!replaying){retryBounce();}
   }
   setTimeout(watch,3000);
