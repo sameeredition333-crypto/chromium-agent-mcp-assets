@@ -445,7 +445,7 @@ async function hoReadText(page) {
     return String(t || "");
   } catch (e) { return ""; }
 }
-const TK_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Browser takeover (v9.8.0)</title><style>html,body{height:100%;overflow:hidden}body{background:#0b0e14;color:#e8eaf0;font-family:system-ui;margin:0;-webkit-user-select:none;user-select:none;position:relative}#st{font-size:12px;color:#8b93a7;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#rs{position:absolute;right:6px;top:2px;z-index:5;background:#11151f;border:0;color:#8b93a7;font-size:15px;padding:2px 10px;border-radius:6px}#wrap{position:absolute;top:26px;left:0;right:0;bottom:56px;overflow:hidden}#shot{width:100%;display:block;touch-action:none}#bar{position:fixed;left:0;right:0;bottom:0;background:#11151f;padding:8px;display:flex;gap:6px;align-items:center}#pw{flex:1;min-width:100px;padding:10px;border-radius:8px;border:1px solid #2a3145;background:#0b0e14;color:#e8eaf0;font-size:16px}button{padding:10px 14px;border-radius:8px;border:0;background:#2a3145;color:#fff;font-size:15px}#done{background:#15803d}#ho{display:none;position:fixed;left:0;right:0;top:0;z-index:9;background:#15803d;color:#fff;padding:8px 10px;font-size:13px;line-height:1.4;max-height:38%;overflow:auto;font-weight:500}</style></head><body><div id="ho"></div><div id="st">loading live view (first load takes a few seconds)…<button id="rs" title="restart page">↻</button></div><div id="wrap"><img id="shot" alt="live browser"></div><div id="bar"><input id="pw" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="tap a field in the picture, then type here"><button id="done">Done, hand back</button></div><script>
+const TK_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Browser takeover (v9.8.1)</title><style>html,body{height:100%;overflow:hidden}body{background:#0b0e14;color:#e8eaf0;font-family:system-ui;margin:0;-webkit-user-select:none;user-select:none;position:relative}#st{font-size:12px;color:#8b93a7;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#rs{position:absolute;right:6px;top:2px;z-index:5;background:#11151f;border:0;color:#8b93a7;font-size:15px;padding:2px 9px;border-radius:6px}#zb{position:absolute;right:44px;top:2px;z-index:5;background:#11151f;border:0;color:#8b93a7;font-size:13px;padding:2px 9px;border-radius:6px}#bk{position:absolute;right:82px;top:2px;z-index:5;background:#11151f;border:0;color:#8b93a7;font-size:15px;padding:2px 9px;border-radius:6px}#wrap{position:absolute;top:26px;left:0;right:0;bottom:56px;overflow:hidden}#shot{width:100%;display:block;touch-action:none;transform-origin:0 0}#bar{position:fixed;left:0;right:0;bottom:0;background:#11151f;padding:8px;display:flex;gap:6px;align-items:center}#pw{flex:1;min-width:100px;padding:10px;border-radius:8px;border:1px solid #2a3145;background:#0b0e14;color:#e8eaf0;font-size:16px}button{padding:10px 14px;border-radius:8px;border:0;background:#2a3145;color:#fff;font-size:15px}#done{background:#15803d}#ho{display:none;position:fixed;left:0;right:0;top:0;z-index:9;background:#15803d;color:#fff;padding:8px 10px;font-size:13px;line-height:1.4;max-height:38%;overflow:auto;font-weight:500}</style></head><body><div id="ho"></div><div id="st">loading live view (first load takes a few seconds)…<button id="bk" title="back">←</button><button id="zb" title="zoom">⤢</button><button id="rs" title="restart page">↻</button></div><div id="wrap"><img id="shot" alt="live browser"></div><div id="bar"><input id="pw" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="tap a field in the picture, then type here"><button id="go" title="go to address or search">→</button><button id="done">Done, hand back</button></div><script>
 const TOK="__TOK__";
 const st=document.getElementById("st"),img=document.getElementById("shot");
 let lastOk=0,dwn=null;let taps=[],curUrl="",prevUrl="",bounceTries=0,replaying=0,lastText="",lastSendAt=0,sentPwd="";
@@ -463,20 +463,42 @@ async function frame(){
   }catch(e){ if(Date.now()-lastOk>6000)st.textContent="reconnecting…"; }
   fbusy=0;
 }
-img.addEventListener("pointerdown",ev=>{dwn={x:ev.clientX,y:ev.clientY}});
+let zm={s:1,x:0,y:0},pts=new Map(),lastDist=0,lastMid=null,wasPinch=false;
+function apz(){img.style.transform="translate("+zm.x+"px,"+zm.y+"px) scale("+zm.s+")";}
+function clampZ(){const bw=img.clientWidth||1,bh=img.clientHeight||1,s=zm.s;zm.x=Math.min(0,Math.max(bw*(1-s),zm.x));zm.y=Math.min(0,Math.max(bh*(1-s),zm.y));apz();}
+img.addEventListener("pointerdown",ev=>{pts.set(ev.pointerId,{x:ev.clientX,y:ev.clientY});if(pts.size>=2){dwn=null;lastDist=0;lastMid=null;}else{dwn={x:ev.clientX,y:ev.clientY}}});
+img.addEventListener("pointermove",ev=>{
+  if(!pts.has(ev.pointerId))return;
+  pts.set(ev.pointerId,{x:ev.clientX,y:ev.clientY});
+  if(pts.size>=2){
+    const P=[...pts.values()];
+    const d=Math.hypot(P[0].x-P[1].x,P[0].y-P[1].y)||1;
+    const mx=(P[0].x+P[1].x)/2,my=(P[0].y+P[1].y)/2;
+    if(lastDist&&lastMid){
+      const ns=Math.min(5,Math.max(1,zm.s*d/lastDist));
+      zm.x=mx-(mx-zm.x)*(ns/zm.s);zm.y=my-(my-zm.y)*(ns/zm.s);zm.s=ns;clampZ();
+    }
+    lastDist=d;lastMid={x:mx,y:my};
+  }else if(zm.s>1&&dwn){zm.x+=ev.clientX-dwn.x;zm.y+=ev.clientY-dwn.y;dwn={x:ev.clientX,y:ev.clientY};clampZ();}
+});
 img.addEventListener("pointerup",async ev=>{
+  pts.delete(ev.pointerId);
+  if(pts.size<2){lastDist=0;lastMid=null;}
+  if(pts.size===1){const p=[...pts.values()][0];dwn={x:p.x,y:p.y};wasPinch=true;return;}
+  if(wasPinch){wasPinch=false;dwn=null;return;}
   if(!dwn)return;
   const rc=img.getBoundingClientRect();
   const moved=Math.abs(ev.clientX-dwn.x)+Math.abs(ev.clientY-dwn.y);
   const k=(img.naturalWidth&&rc.width)?(img.naturalWidth/rc.width):2.2;
-  if(moved>14&&Math.abs(ev.clientY-dwn.y)>Math.abs(ev.clientX-dwn.x)){
+  if(zm.s<=1&&moved>14&&Math.abs(ev.clientY-dwn.y)>Math.abs(ev.clientX-dwn.x)){
     st.textContent="scrolling…";await post("scroll",{dy:(dwn.y-ev.clientY)*k});setTimeout(frame,500);
-  }else{
+  }else if(moved<=14){
     const fx=(ev.clientX-rc.left)/rc.width, fy=(ev.clientY-rc.top)/rc.height;
     if(fx>=0&&fx<=1&&fy>=0&&fy<=1){taps.push({fx:fx,fy:fy,at:Date.now()});fieldBuf="";st.textContent="tapping…";await post("click",{fx:fx,fy:fy});try{inp.focus({preventScroll:true})}catch(e){inp.focus()}setTimeout(frame,700);setTimeout(frame,1800);}
   }
   dwn=null;
 });
+img.addEventListener("pointercancel",ev=>{pts.delete(ev.pointerId);if(pts.size<2){lastDist=0;lastMid=null;}dwn=null;});
 const inp=document.getElementById("pw");
 let pend="",tq=Promise.resolve(),fieldBuf="";
 function flush(){
@@ -491,6 +513,9 @@ inp.addEventListener("keydown",e=>{
   else if(e.key==="Backspace"){e.preventDefault();tq=tq.then(async()=>{await post("key",{k:"Backspace"});if(fieldBuf)fieldBuf=fieldBuf.slice(0,-1);setTimeout(frame,600);});}
 });
 document.getElementById("rs").onclick=async()=>{st.textContent="restarting page…";await post("restart");setTimeout(frame,2500);};
+document.getElementById("bk").onclick=async()=>{st.textContent="back…";await post("back");setTimeout(frame,1200);setTimeout(frame,2600);};
+document.getElementById("zb").onclick=()=>{const bw=img.clientWidth||1,bh=img.clientHeight||1;if(zm.s>1.2){zm={s:1,x:0,y:0};}else{zm={s:2,x:-bw/2,y:-bh/2};}clampZ();};
+document.getElementById("go").onclick=async()=>{const t=inp.value.trim();if(!t)return;inp.value="";fieldBuf="";lastText="";let u=t;if(/\s/.test(t))u="https://www.google.com/search?q="+encodeURIComponent(t);else if(!/^https?:\/\//i.test(t))u="https://"+t;st.textContent="opening "+u.slice(0,50)+"…";await post("goto",{u:u});setTimeout(frame,1200);setTimeout(frame,2600);};
 function slept(ms){return new Promise(r=>setTimeout(r,ms))}
 async function retryBounce(){
   if(replaying||bounceTries>=3)return;
@@ -606,6 +631,15 @@ async function takeoverServe(req, res, tokenFromBody, postBody) {
       await s.page.mouse.move(x, y); await sleep(60);
       await s.page.mouse.down(); await sleep(40); await s.page.mouse.up();
       await sleep(500);
+      return jout({ ok: 1, url: s.page.url() });
+    }
+    if (act === "goto") {
+      const u = String(postBody.u || "").trim();
+      if (u) { try { await s.page.goto(u, { waitUntil: "domcontentloaded", timeout: 45000 }); } catch (e) {} await sleep(800); }
+      return jout({ ok: 1, url: s.page.url() });
+    }
+    if (act === "back") {
+      try { await s.page.goBack({ timeout: 20000 }); } catch (e) {} await sleep(600);
       return jout({ ok: 1, url: s.page.url() });
     }
     if (act === "type") {
