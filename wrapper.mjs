@@ -1,3 +1,4 @@
+// Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.7.0 (adds HANDOFF: request_handoff mints a takeover link pinned to the current page for a login/payment/captcha/OTP/checkout or anything the agent cannot do, the takeover page shows the task with a Done button whose hand-back saves the login jar automatically, check_handoff reports status/watch_for-hit/current URL/next step so the agent resumes where it left off; detect_wall heuristically flags login/payment/captcha/OTP walls; the handoff record persists in the state repo so any instance can read it)
 // Chromium AI Agent - hosted MCP handler (streamable HTTP, stateless) v9.6.0 (adds takeover live-view links: start_takeover; site-scoped auto-saves + google/site overlay restore) (site_login + auth_state + CDP restore + jar debug + login-jar overwrite guard on close/typed saves) (expanded scopes incl. cloud-platform for API enablement, absolute-URL google_api) via official OAuth: google_oauth_start / google_oauth_finish / google_api, per-user encrypted token stores; browser login route unchanged). LOCKED: when AGENT_TOKEN is set in the Vercel project env, every call must carry it as header "x-agent-key" (or Bearer, or ?key=). This keeps saved logins (Google etc.) private to the key holder. Per-user separation (v9.3): each key gets its own cookie store + state-repo namespace. google_login is a full state machine: email -> account picker -> password -> phone yes/no approval or SMS code -> done, and reports the real page state every call.
 // Loads the checksummed core from GitHub chunks (5 parts, ?v=8) and adds on top:
 //  - persistent session profiles: save_session / load_session / list_sessions tools
@@ -398,7 +399,43 @@ async function tkViewport(page) {
   try { const d = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })); if (d && d.width) return d; } catch (e) {}
   return { width: 1280, height: 800 };
 }
-const TK_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Browser takeover (v9.6.5)</title><style>html,body{height:100%;overflow:hidden}body{background:#0b0e14;color:#e8eaf0;font-family:system-ui;margin:0;-webkit-user-select:none;user-select:none}#st{font-size:12px;color:#8b93a7;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#wrap{position:absolute;top:26px;left:0;right:0;bottom:110px;overflow:hidden}#shot{width:100%;display:block;touch-action:none}#bar{position:fixed;left:0;right:0;bottom:0;background:#11151f;padding:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}#pw{flex:1;min-width:120px;padding:10px;border-radius:8px;border:1px solid #2a3145;background:#0b0e14;color:#e8eaf0;font-size:16px}button{padding:10px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-size:15px}button.alt{background:#2a3145}</style></head><body><div id="st">loading live view (first load takes a few seconds)…</div><div id="wrap"><img id="shot" alt="live browser"></div><div id="bar"><input id="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="type here, tap the field in the picture first"><button id="send">Send</button><button class="alt" id="enter">Enter</button><button class="alt" id="bs">Backspace</button><button class="alt" id="save">Save login</button><button class="alt" id="restart">Restart</button></div><script>
+async function hoLoad() {
+  try {
+    if (globalThis.__handoff) return globalThis.__handoff;
+    const p = globalThis.__profLoad ? await globalThis.__profLoad("handoff") : null;
+    if (!p || !p.cookies || !p.cookies.length) return null;
+    const c = p.cookies.filter(function (x) { return x && x.name === "__ho"; })[0];
+    if (!c || !c.value) return null;
+    const rec = JSON.parse(Buffer.from(String(c.value), "base64url").toString("utf8"));
+    try { globalThis.__handoff = rec; } catch (e) {}
+    return rec;
+  } catch (e) { return null; }
+}
+async function hoSave(rec) {
+  try {
+    try { globalThis.__handoff = rec || null; } catch (e) {}
+    if (!globalThis.__profSave) return false;
+    if (!rec) { await globalThis.__profSave("handoff", { url: "handoff:none", cookies: [] }); return true; }
+    await globalThis.__profSave("handoff", { url: "handoff:" + (rec.reason || "other"), cookies: [{ name: "__ho", value: Buffer.from(JSON.stringify(rec)).toString("base64url"), domain: "handoff", path: "/" }] });
+    return true;
+  } catch (e) { return false; }
+}
+async function hoMintLink(req, url0, ttlMin) {
+  const secret = process.env.AGENT_TOKEN || process.env.SESSION_SECRET || "";
+  if (!secret) return { link: null };
+  const { createHmac } = await import("node:crypto");
+  const p64 = Buffer.from(JSON.stringify({ u: url0, e: Date.now() + ttlMin * 60000 })).toString("base64url");
+  const sig = createHmac("sha256", secret).update(p64).digest("base64url");
+  const host = String((req.headers && req.headers.host) || "chromium-ai-agent-mcp-sameeredition333-3763.vercel.app");
+  return { p64: p64, sig: sig, link: "https://" + host + "/api/mcp?takeover=" + p64 + "." + sig };
+}
+async function hoReadText(page) {
+  try {
+    const t = await page.evaluate(function () { try { return (document.body && document.body.innerText) || ""; } catch (e) { return ""; } });
+    return String(t || "");
+  } catch (e) { return ""; }
+}
+const TK_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>Browser takeover (v9.7.0)</title><style>html,body{height:100%;overflow:hidden}body{background:#0b0e14;color:#e8eaf0;font-family:system-ui;margin:0;-webkit-user-select:none;user-select:none}#st{font-size:12px;color:#8b93a7;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#wrap{position:absolute;top:26px;left:0;right:0;bottom:110px;overflow:hidden}#shot{width:100%;display:block;touch-action:none}#bar{position:fixed;left:0;right:0;bottom:0;background:#11151f;padding:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}#pw{flex:1;min-width:120px;padding:10px;border-radius:8px;border:1px solid #2a3145;background:#0b0e14;color:#e8eaf0;font-size:16px}button{padding:10px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-size:15px}button.alt{background:#2a3145}#done{background:#15803d}#ho{display:none;position:fixed;left:0;right:0;top:0;z-index:9;background:#15803d;color:#fff;padding:8px 10px;font-size:13px;line-height:1.4;max-height:38%;overflow:auto;font-weight:500}</style></head><body><div id="ho"></div><div id="st">loading live view (first load takes a few seconds)…</div><div id="wrap"><img id="shot" alt="live browser"></div><div id="bar"><input id="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="type here, tap the field in the picture first"><button id="send">Send</button><button class="alt" id="enter">Enter</button><button class="alt" id="bs">Backspace</button><button class="alt" id="save">Save login</button><button class="alt" id="restart">Restart</button><button id="done">Done, hand back</button></div><script>
 const TOK="__TOK__";
 const st=document.getElementById("st"),img=document.getElementById("shot");
 let lastOk=0,dwn=null;let taps=[],curUrl="",prevUrl="",bounceTries=0,replaying=0,lastText="",lastSendAt=0,sentPwd="";
@@ -471,6 +508,27 @@ async function watch(){
 }
 watch();
 (async function poll(){for(;;){if(!busy&&!fbusy){try{await frame()}catch(e){}}await new Promise(r=>setTimeout(r,1100))}})();
+const HO=__HO_JSON__;
+function showHo(){
+  if(!HO)return;
+  const ho=document.getElementById("ho"),wrap=document.getElementById("wrap");
+  if(!HO.why){if(HO.status==="done"){ho.textContent="Handed back to Fo. You can close this page whenever.";ho.style.display="block";wrap.style.top=(ho.offsetHeight+28)+"px";}return;}
+  let t="FO NEEDS YOU ("+HO.reason.toUpperCase()+"): "+HO.why;
+  if(HO.watch_for)t+="  |  done when: "+HO.watch_for;
+  t+="  |  when finished, tap Done, hand back below: it saves the login and gives the browser back to Fo.";
+  if(HO.minutes)t+="  |  link about "+HO.minutes+" min left.";
+  ho.textContent=t;ho.style.display="block";wrap.style.top=(ho.offsetHeight+28)+"px";
+}
+showHo();
+document.getElementById("done").onclick=async()=>{
+  const ho=document.getElementById("ho"),wrap=document.getElementById("wrap");
+  st.textContent="handing back…";
+  let msg="handed back";
+  try{const r=await post("done");if(r&&r.msg)msg=r.msg;}catch(e){}
+  ho.textContent=msg;
+  ho.style.display="block";wrap.style.top=(ho.offsetHeight+28)+"px";
+  st.textContent="live";
+};
 (async()=>{const r=await post("ping");if(r&&r.url){curUrl=r.url;st.textContent="live · "+r.url.slice(0,70);}})();
 </script></body></html>`;
 async function takeoverServe(req, res, tokenFromBody, postBody) {
@@ -500,7 +558,18 @@ async function takeoverServe(req, res, tokenFromBody, postBody) {
         const cur = s.page.url();
         if (wantOrigin && cur && new URL(cur).origin !== wantOrigin) { await s.page.goto(payload.u, { waitUntil: "domcontentloaded", timeout: 45000 }); await sleep(600); }
       } catch (e) {}
-      return send(200, "text/html; charset=utf-8", TK_PAGE.replace("__TOK__", tok));
+      let hoJson = null;
+      try {
+        const rec0 = await hoLoad();
+        if (rec0 && rec0.why && rec0.status !== "expired" && !(rec0.status === "done" && (!rec0.done_at || Date.now() - Number(rec0.done_at) > 600000))) {
+          const left0 = Math.max(0, Math.round((rec0.expires_at - Date.now()) / 60000));
+          hoJson = { reason: rec0.reason || "other", why: rec0.why, watch_for: rec0.watch_for || "", minutes: left0, status: rec0.status || "waiting" };
+        } else if (rec0 && rec0.status === "done" && rec0.done_at && Date.now() - Number(rec0.done_at) <= 600000) {
+          hoJson = { status: "done", saved: rec0.saved_profile || "" };
+        }
+      } catch (e) {}
+      const hoTxt = JSON.stringify(hoJson || null).split("</").join("<\\/");
+      return send(200, "text/html; charset=utf-8", TK_PAGE.replace("__TOK__", tok).replace("__HO_JSON__", hoTxt));
     }
     try {
       let buf = await s.page.screenshot({ type: "jpeg", quality: 45 });
@@ -563,6 +632,18 @@ async function takeoverServe(req, res, tokenFromBody, postBody) {
       const where = process.env.GITHUB_TOKEN ? "stored encrypted in the state repo" : "stored on this instance only (the GitHub token is still failing, so it will not survive a restart)";
       return jout({ ok: saved ? 1 : 0, msg: saved ? ('login saved as "' + prof + '" (' + where + ")") : ('could not save "' + prof + '" — the GitHub token in the project env is still failing, so this save stayed local') });
     }
+    if (act === "done") {
+      let ck = [];
+      try { const cdp = await s.page.context().newCDPSession(s.page); const r = await cdp.send("Network.getAllCookies"); ck = r.cookies || []; try { await cdp.detach(); } catch (e) {} } catch (e) {}
+      const prof = hasGoogleSession(ck) ? "google" : "default";
+      let saved = false;
+      try { saved = await saveAllCdp(s.page, prof); } catch (e) {}
+      try {
+        const rec = await hoLoad();
+        if (rec && rec.why && rec.status !== "done") await hoSave(Object.assign({}, rec, { status: "done", done_at: Date.now(), saved_at: saved ? Date.now() : null, saved_profile: prof }));
+      } catch (e) {}
+      return jout({ ok: 1, saved: saved ? 1 : 0, msg: saved ? ("handed back to Fo, login saved as " + prof) : "handed back to Fo (login could not be saved)" });
+    }
     return jout({ ok: 0, msg: "unknown action" });
   } catch (e) { return jout({ ok: 0, msg: String((e && e.message) || e).slice(0, 200) }); }
 }
@@ -617,6 +698,21 @@ const NEW_TOOLS = [
     name: "start_takeover",
     description: "Open a live-view takeover link: the user opens it on their own phone, sees this browser live, and types their own password and taps approvals themselves (the password never passes through chat or the agent). The link is signed and expires (default 15 minutes). Optional url (default Google sign-in).",
     inputSchema: { type: "object", properties: { url: { type: "string" }, ttl_minutes: { type: "number" } } }
+  },
+  {
+    name: "request_handoff",
+    description: "Hand the browser to your user at a login, payment, captcha, OTP, checkout or anything you cannot or should not do yourself: mints a takeover link pinned to the current page, the takeover page shows your task and a Done button. The user does the step with their own hands, taps Done (the login/payment jar is saved automatically), and check_handoff then reports done so you continue where you left off. Pass why (what the user should do) and optionally watch_for (text whose appearance on the page means it worked) and next_step (what you will do after).",
+    inputSchema: { type: "object", properties: { reason: { type: "string", enum: ["login", "payment", "checkout", "captcha", "otp", "manual", "other"] }, why: { type: "string" }, watch_for: { type: "string" }, next_step: { type: "string" }, url: { type: "string" }, ttl_minutes: { type: "number" } }, required: ["why"] }
+  },
+  {
+    name: "check_handoff",
+    description: "Read the current handoff: status waiting/done/expired, minutes left, the task you asked of the user, whether your watch_for text is now on the page, the live page URL, and whether the login was saved at hand-back. Poll it while waiting; when status is done (or watch_for is seen), continue the task. Pass clear=true once you are past it.",
+    inputSchema: { type: "object", properties: { clear: { type: "boolean" } } }
+  },
+  {
+    name: "detect_wall",
+    description: "Heuristic check of the current page for walls an agent usually cannot pass: login/sign-in, payment/checkout, captcha/human-verification, OTP/verification-code. Returns the likeliest wall kind, the matched phrases from the page, and a ready suggestion to request_handoff. Heuristics, not certainty.",
+    inputSchema: { type: "object", properties: {} }
   },
 ];
 
@@ -792,6 +888,92 @@ export default async (req, res) => {
         const host = String((req.headers && req.headers.host) || "chromium-ai-agent-mcp-sameeredition333-3763.vercel.app");
         const link = "https://" + host + "/api/mcp?takeover=" + p64 + "." + sig;
         return ok(res, req, id, "TAKEOVER LINK (valid " + ttlMin + " minutes; anyone holding this link can see and control this browser, so do not share it):\n\n" + link + "\n\nOpen it on your phone: it shows the live browser. Tap the password box in the picture, type with your own keyboard in the box at the bottom, tap Send, then Enter. Nothing you type passes through chat. When you are signed in, tap Save login on the page.");
+      }
+      if (name === "request_handoff") {
+        const secret = process.env.AGENT_TOKEN || process.env.SESSION_SECRET || "";
+        if (!secret) return ok(res, req, id, "handoff needs the server key env set (AGENT_TOKEN).", true);
+        const reason = String(args.reason || "other").toLowerCase();
+        const why = String(args.why || "").trim();
+        if (!why) return ok(res, req, id, "pass why: one short line telling the user what to do on the page (e.g. 'log in with your password', 'complete the payment')", true);
+        const s0 = globalThis.__sess;
+        let cur = "";
+        try { cur = s0 && s0.page ? s0.page.url() : ""; } catch (e) {}
+        const url0 = String(args.url || "").trim() || cur || "https://accounts.google.com/";
+        const ttlMin = Math.max(3, Math.min(60, Number(args.ttl_minutes) || 30));
+        const rec = {
+          id: "ho_" + Date.now(),
+          reason: ["login", "payment", "checkout", "captcha", "otp", "manual", "other"].indexOf(reason) >= 0 ? reason : "other",
+          why: why,
+          watch_for: String(args.watch_for || "").trim(),
+          next_step: String(args.next_step || "").trim(),
+          url: url0,
+          created_at: Date.now(),
+          expires_at: Date.now() + ttlMin * 60000,
+          status: "waiting"
+        };
+        await hoSave(rec);
+        const m = await hoMintLink(req, url0, ttlMin);
+        if (!m.link) return ok(res, req, id, "handoff armed but the takeover link could not be minted", true);
+        const L = [];
+        L.push("HANDOFF LINK (valid " + ttlMin + " minutes; anyone holding this link can see and control this browser, so do not share it):");
+        L.push("");
+        L.push(m.link);
+        L.push("");
+        L.push("Give it to the user to open: the page shows the task and they do it with their own hands.");
+        L.push("Task shown: " + why);
+        if (rec.watch_for) L.push("Success looks like: " + rec.watch_for);
+        L.push("When they finish they tap 'Done, hand back' on that page: the login/payment jar is saved automatically and check_handoff reports status done. Poll check_handoff while waiting, then continue" + (rec.next_step ? (" with: " + rec.next_step) : " the task."));
+        return ok(res, req, id, L.join("\n"));
+      }
+      if (name === "check_handoff") {
+        const rec = await hoLoad();
+        if (!rec) return ok(res, req, id, "no handoff in progress. request_handoff creates one.");
+        if (args.clear) { await hoSave(null); return ok(res, req, id, "handoff " + rec.id + " cleared."); }
+        const left = Math.round((rec.expires_at - Date.now()) / 60000);
+        if (rec.status === "waiting" && Date.now() > rec.expires_at) { rec.status = "expired"; await hoSave(rec); }
+        let cur = rec.url || "";
+        try { cur = (globalThis.__sess && globalThis.__sess.page) ? globalThis.__sess.page.url() : cur; } catch (e) {}
+        let hit = null;
+        if (rec.watch_for && globalThis.__sess && globalThis.__sess.page) {
+          try { hit = (await hoReadText(globalThis.__sess.page)).toLowerCase().indexOf(rec.watch_for.toLowerCase()) >= 0; } catch (e) { hit = null; }
+        }
+        const P = [];
+        P.push("handoff " + rec.id + " [" + rec.reason + "] status: " + String(rec.status).toUpperCase() + (left > 0 ? " (" + left + " min left)" : " (expired)"));
+        P.push("asked of user: " + rec.why);
+        if (rec.watch_for) P.push("watch_for: \"" + rec.watch_for + "\" -> " + (hit === null ? "page text not readable yet" : (hit ? "SEEN on the page" : "not on the page yet")));
+        P.push("current page: " + (cur || "(none)"));
+        if (rec.done_at) P.push("user handed back at: " + new Date(rec.done_at).toISOString());
+        if (rec.saved_profile) P.push("login jar saved at hand-back as: " + rec.saved_profile);
+        if (rec.next_step && rec.status === "done") P.push("YOUR NEXT STEP: " + rec.next_step);
+        if (rec.status === "done") P.push("continue the task now: the login/payment state is saved and restores automatically on the next open_url.");
+        return ok(res, req, id, P.join("\n"));
+      }
+      if (name === "detect_wall") {
+        const s0 = globalThis.__sess;
+        if (!s0 || !s0.page) return ok(res, req, id, "no browser page open; call open_url first, then detect_wall", true);
+        const u = s0.page.url();
+        const t = (await hoReadText(s0.page)).toLowerCase();
+        const rules = [
+          ["otp", ["verification code", "one-time code", "enter the code", "we sent a code", "2-step verification", "two-step verification", "otp"]],
+          ["captcha", ["verify you are human", "confirm you are human", "captcha", "are you a robot", "prove you are human", "unusual traffic"]],
+          ["payment", ["payment", "billing", "card number", "cvv", "expiry date", "place your order", "complete your purchase", "amount to pay", "pay now", "add a payment method"]],
+          ["checkout", ["checkout", "review your order", "place order", "proceed to pay", "your order"]],
+          ["login", ["sign in", "log in", "login", "password", "continue with google", "sign up", "create an account", "forgot password", "verify your identity", "welcome back"]],
+        ];
+        const hits = [];
+        for (const r of rules) for (const k of r[1]) { const i = t.indexOf(k); if (i >= 0) hits.push({ kind: r[0], key: k, at: i }); }
+        hits.sort(function (a, b) { return a.at - b.at; });
+        const urlHit = /signin|sign-in|login|log-in|auth|sessions|checkout|payment|billing|captcha|verify/.test(String(u).toLowerCase());
+        if (!hits.length && !urlHit) return ok(res, req, id, "no wall detected on " + u + " (" + t.length + " chars of page text scanned)");
+        const top = hits.length ? hits[0] : null;
+        const L = [];
+        L.push(top ? "LIKELY WALL: " + top.kind : "POSSIBLE WALL: the URL itself looks like an auth or checkout page");
+        L.push("url: " + u);
+        if (top) L.push("matched: \"" + top.key + "\" at char " + top.at);
+        if (hits.length) L.push("all matches: " + hits.slice(0, 8).map(function (h) { return h.kind + "(" + h.key + ")"; }).join(", "));
+        if (urlHit) L.push("the URL pattern also matches an auth/checkout path");
+        L.push("heuristics only. If this is a wall you cannot pass, call request_handoff with reason=" + (top ? top.kind : "login") + " and a short why line for the user.");
+        return ok(res, req, id, L.join("\n"));
       }
       if (name === "close_browser") {
         let closeSaveNote = "";
