@@ -401,7 +401,7 @@ async function tkViewport(page) {
 }
 async function hoLoad() {
   try {
-    if (globalThis.__handoff) return globalThis.__handoff;
+    if (globalThis.__handoff && globalThis.__handoff.status && globalThis.__handoff.status !== "waiting") return globalThis.__handoff;
     const p = globalThis.__profLoad ? await globalThis.__profLoad("handoff") : null;
     if (!p || !p.cookies || !p.cookies.length) return null;
     const c = p.cookies.filter(function (x) { return x && x.name === "__ho"; })[0];
