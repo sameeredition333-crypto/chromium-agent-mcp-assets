@@ -415,7 +415,7 @@ async function hoSave(rec) {
   try {
     try { globalThis.__handoff = rec || null; } catch (e) {}
     if (!globalThis.__profSave) return false;
-    if (!rec) { await globalThis.__profSave("handoff", { url: "handoff:none", cookies: [{ name: "__ho", value: Buffer.from("null").toString("base64url"), domain: "handoff", path: "/" }] }); return true; }
+    if (!rec) { return hoSave({ id: "none", reason: "other", why: "", watch_for: "", next_step: "", url: "", status: "done", minutes: 0, expires_at: 0 }); }
     await globalThis.__profSave("handoff", { url: "handoff:" + (rec.reason || "other"), cookies: [{ name: "__ho", value: Buffer.from(JSON.stringify(rec)).toString("base64url"), domain: "handoff", path: "/" }] });
     return true;
   } catch (e) { return false; }
@@ -934,7 +934,7 @@ export default async (req, res) => {
       }
       if (name === "check_handoff") {
         const rec = await hoLoad();
-        if (!rec) return ok(res, req, id, "no handoff in progress. request_handoff creates one.");
+        if (!rec || (rec.status === "done" && rec.id === "none")) return ok(res, req, id, "no handoff in progress. request_handoff creates one.");
         if (args.clear) { const c = await hoSave(null); return ok(res, req, id, c ? "handoff " + rec.id + " cleared." : "handoff " + rec.id + " clear could not be written; it expires on its own.", !c); }
         const left = Math.round((rec.expires_at - Date.now()) / 60000);
         if (rec.status === "waiting" && Date.now() > rec.expires_at) { rec.status = "expired"; await hoSave(rec); }
